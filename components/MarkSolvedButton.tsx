@@ -1,6 +1,6 @@
 "use client"
 
-import { useTransition } from "react"
+import { useState, useTransition } from "react"
 import { markProblemAsSolved } from "@/app/actions/problems"
 
 interface MarkSolvedButtonProps {
@@ -10,34 +10,32 @@ interface MarkSolvedButtonProps {
 
 export default function MarkSolvedButton({ problemId, isSolved = false }: MarkSolvedButtonProps) {
   const [isPending, startTransition] = useTransition()
-  
-  const handleMarkSolved = () => {
-    // In a full implementation, you might open a modal here to ask for timeSpent and difficultyRating.
-    // For now, we will simulate a quick submission with default values.
-    const timeSpent = 15 // Default to 15 mins for now
-    const difficultyRating = 3 // Normal difficulty
+  const [solved, setSolved] = useState(isSolved)
+  const [error, setError] = useState<string | null>(null)
 
+  const handleMarkSolved = () => {
+    setError(null)
     startTransition(async () => {
       try {
-        await markProblemAsSolved(problemId, timeSpent, difficultyRating)
-        alert("Awesome! Problem marked as solved.")
-      } catch (error) {
-        alert(error instanceof Error ? error.message : "Failed to mark as solved.")
+        await markProblemAsSolved(problemId, 15, 3)
+        setSolved(true)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not save solve.")
       }
     })
   }
 
   return (
-    <button 
-      onClick={handleMarkSolved}
-      disabled={isPending || isSolved}
-      className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition-all ${
-        isSolved 
-          ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30 cursor-not-allowed" 
-          : "bg-white/5 text-zinc-300 border-white/10 hover:bg-[#d7ff4f]/10 hover:text-[#e4ff93] hover:border-[#d7ff4f]/30"
-      }`}
-    >
-      {isPending ? "Saving..." : isSolved ? "Solved" : "Mark Solved"}
-    </button>
+    <div className="inline-flex flex-col items-end gap-1">
+      <button
+        type="button"
+        onClick={handleMarkSolved}
+        disabled={isPending || solved}
+        className={`btn btn-sm ${solved ? "btn-secondary text-emerald-300" : "btn-primary"}`}
+      >
+        {isPending ? "Saving..." : solved ? "Solved ✓" : "I solved it"}
+      </button>
+      {error ? <span className="text-xs text-rose-300">{error}</span> : null}
+    </div>
   )
 }

@@ -4,13 +4,22 @@ import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { CURATED_TRACKS } from "@/lib/studyTracks"
+import MarkSolvedModal from "@/components/MarkSolvedModal"
+import {
+  DifficultyBadge,
+  EmptyState,
+  Explainer,
+  PageHeader,
+  StatCard,
+  memoryStrength,
+  relativeDay,
+} from "@/components/ui"
 
 function formatDate(date: Date) {
   return new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
-    day: "2-digit",
+    day: "numeric",
     month: "short",
-    year: "numeric",
   }).format(date)
 }
 
@@ -34,6 +43,15 @@ function buildReviewsQuery(params: {
   const query = searchParams.toString()
   return query ? `/reviews?${query}` : "/reviews"
 }
+
+const STATUS_TABS = [
+  { value: "all", label: "All" },
+  { value: "due", label: "Due now" },
+  { value: "overdue", label: "Overdue" },
+  { value: "upcoming", label: "Upcoming" },
+] as const
+
+const UPCOMING_LIMIT = 12
 
 export default async function ReviewsPage({
   searchParams,
@@ -99,91 +117,165 @@ export default async function ReviewsPage({
   const now = new Date()
   const todayKey = getDateKey(now)
   const startOfToday = new Date(`${todayKey}T00:00:00+05:30`)
-  const filteredProgress = progress.filter((item) => {
+
+  // Difficulty + track filters apply to everything (including the summary counts).
+  const scopedProgress = progress.filter((item) => {
     const matchesDifficulty =
       selectedDifficulty.length === 0 || item.problem.difficulty === selectedDifficulty
     const matchesTrack =
       selectedTrack.length === 0 ||
       item.problem.studyTrackMemberships.some((membership) => membership.track.slug === selectedTrack)
-
-    const isDue = item.nextReviewDate <= now
-    const isOverdue = item.nextReviewDate < startOfToday
-    const matchesStatus =
-      selectedStatus === "all" ||
-      (selectedStatus === "due" && isDue) ||
-      (selectedStatus === "upcoming" && !isDue) ||
-      (selectedStatus === "overdue" && isOverdue)
-
-    return matchesDifficulty && matchesTrack && matchesStatus
+    return matchesDifficulty && matchesTrack
   })
 
-  const dueReviews = filteredProgress.filter((item) => item.nextReviewDate <= now)
-  const overdueReviews = dueReviews.filter((item) => item.nextReviewDate < startOfToday)
-  const dueTodayReviews = dueReviews.filter((item) => getDateKey(item.nextReviewDate) === todayKey)
-  const upcomingReviews = filteredProgress.filter((item) => item.nextReviewDate > now).slice(0, 8)
+  const allDue = scopedProgress.filter((item) => item.nextReviewDate <= now)
+  const allOverdue = allDue.filter((item) => item.nextReviewDate < startOfToday)
+  const allDueToday = allDue.filter((item) => item.nextReviewDate >= startOfToday)
+  const allUpcoming = scopedProgress.filter((item) => item.nextReviewDate > now)
+
+  // The status tab decides which lists are shown.
+  const dueReviews =
+    selectedStatus === "upcoming" ? [] : selectedStatus === "overdue" ? allOverdue : allDue
+  const showDueSection = selectedStatus !== "upcoming"
+  const showUpcomingSection = selectedStatus === "all" || selectedStatus === "upcoming"
+  const upcomingReviews = allUpcoming.slice(0, UPCOMING_LIMIT)
+
+  // Group upcoming by "Review today / tomorrow / in N days".
+  const upcomingGroups: { label: string; items: typeof upcomingReviews }[] = []
+  for (const item of upcomingReviews) {
+    const rel = relativeDay(item.nextReviewDate, now)
+    const label = rel === "today" ? "Later today" : `Review ${rel}`
+    const last = upcomingGroups[upcomingGroups.length - 1]
+    if (last && last.label === label) {
+      last.items.push(item)
+    } else {
+      upcomingGroups.push({ label, items: [item] })
+    }
+  }
+
+  const hasFilters = Boolean(selectedDifficulty || selectedTrack)
+  const hasAnyProgress = progress.length > 0
 
   return (
-    <main className="app-shell min-h-screen px-4 py-10 text-zinc-100 sm:px-6 sm:py-12">
-      <div className="mx-auto max-w-6xl space-y-8">
-        <section className="space-y-3">
-          <p className="eyebrow">Reviews</p>
-          <h1 className="text-4xl font-extrabold tracking-tight text-white">
-            Due and upcoming reviews
-          </h1>
-          <p className="max-w-2xl text-sm leading-6 text-zinc-400">
-            This page collects the problems that need review now and the ones that are queued
-            for later.
-          </p>
-        </section>
+    <main className="page space-y-8">
+      <PageHeader
+        eyebrow="Reviews"
+        title="What should I revisit?"
+        description="Problems come back here right before you're likely to forget them. Re-solve them, then rate how it felt."
+        actions={
+          <Link href="/session" className="btn btn-primary">
+            Start today&apos;s session
+          </Link>
+        }
+      />
 
-        <form
-          method="get"
-          className="app-surface grid gap-3 rounded-2xl p-4 md:grid-cols-2 xl:grid-cols-[repeat(3,minmax(0,0.9fr))_auto_auto] xl:items-end"
-        >
-          <div className="space-y-2">
-            <label htmlFor="status" className="text-sm font-medium text-zinc-200">
-              Queue
-            </label>
-            <select
-              id="status"
-              name="status"
-              defaultValue={selectedStatus}
-              className="ui-input"
-            >
-              <option value="all">All reviews</option>
-              <option value="due">Due now</option>
-              <option value="overdue">Overdue only</option>
-              <option value="upcoming">Upcoming only</option>
-            </select>
-          </div>
+      <Explainer title="How does AlgoPilot decide when?">
+        <p>
+          Every time you finish a review you rate how it felt. AlgoPilot uses that rating to pick
+          the next date:
+        </p>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>
+            <span className="text-emerald-300">Easy</span> → it waits longer before showing you the
+            problem again.
+          </li>
+          <li>
+            <span className="text-rose-300">Hard or forgot</span> → it brings the problem back
+            sooner.
+          </li>
+          <li>Each successful review makes the next gap longer, so strong problems appear rarely.</li>
+        </ul>
+        <p>
+          The memory badge on each card (New → Shaky → Getting there → Strong) shows how well a
+          problem has stuck so far.
+        </p>
+      </Explainer>
 
-          <div className="space-y-2">
-            <label htmlFor="difficulty" className="text-sm font-medium text-zinc-200">
+      <section className="grid gap-4 sm:grid-cols-3" aria-label="Review summary">
+        <StatCard
+          label="Overdue"
+          value={allOverdue.length}
+          hint="Missed earlier — do these first"
+          tone={allOverdue.length > 0 ? "overdue" : "default"}
+          href={buildReviewsQuery({
+            status: "overdue",
+            difficulty: selectedDifficulty || undefined,
+            track: selectedTrack || undefined,
+          })}
+        />
+        <StatCard
+          label="Due today"
+          value={allDueToday.length}
+          hint="Scheduled for today"
+          tone={allDueToday.length > 0 ? "due" : "default"}
+          href={buildReviewsQuery({
+            status: "due",
+            difficulty: selectedDifficulty || undefined,
+            track: selectedTrack || undefined,
+          })}
+        />
+        <StatCard
+          label="Coming up"
+          value={allUpcoming.length}
+          hint="Scheduled for later"
+          href={buildReviewsQuery({
+            status: "upcoming",
+            difficulty: selectedDifficulty || undefined,
+            track: selectedTrack || undefined,
+          })}
+        />
+      </section>
+
+      <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <nav aria-label="Filter by status" className="flex flex-wrap gap-1 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1">
+          {STATUS_TABS.map((tab) => {
+            const active = selectedStatus === tab.value
+            return (
+              <Link
+                key={tab.value}
+                href={buildReviewsQuery({
+                  status: tab.value === "all" ? undefined : tab.value,
+                  difficulty: selectedDifficulty || undefined,
+                  track: selectedTrack || undefined,
+                })}
+                aria-current={active ? "page" : undefined}
+                className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                  active
+                    ? "bg-white/10 text-white"
+                    : "text-[var(--muted)] hover:bg-white/5 hover:text-white"
+                }`}
+              >
+                {tab.label}
+              </Link>
+            )
+          })}
+        </nav>
+
+        <form method="get" className="flex flex-wrap items-end gap-3">
+          {selectedStatus !== "all" ? (
+            <input type="hidden" name="status" value={selectedStatus} />
+          ) : null}
+          <div className="grid gap-1">
+            <label htmlFor="difficulty" className="label">
               Difficulty
             </label>
             <select
               id="difficulty"
               name="difficulty"
               defaultValue={selectedDifficulty}
-              className="ui-input"
+              className="select"
             >
-              <option value="">All</option>
+              <option value="">Any</option>
               <option value="Easy">Easy</option>
               <option value="Medium">Medium</option>
               <option value="Hard">Hard</option>
             </select>
           </div>
-
-          <div className="space-y-2">
-            <label htmlFor="track" className="text-sm font-medium text-zinc-200">
+          <div className="grid gap-1">
+            <label htmlFor="track" className="label">
               Track
             </label>
-            <select
-              id="track"
-              name="track"
-              defaultValue={selectedTrack}
-              className="ui-input"
-            >
+            <select id="track" name="track" defaultValue={selectedTrack} className="select">
               <option value="">All tracks</option>
               {CURATED_TRACKS.map((track) => (
                 <option key={track.slug} value={track.slug}>
@@ -192,237 +284,183 @@ export default async function ReviewsPage({
               ))}
             </select>
           </div>
-
-          <button
-            type="submit"
-            className="ui-primary-button"
-          >
-            Filter
+          <button type="submit" className="btn btn-secondary">
+            Apply
           </button>
-
-          <Link
-            href="/reviews"
-            className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/5 px-5 py-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10"
-          >
-            Clear
-          </Link>
+          {hasFilters ? (
+            <Link
+              href={buildReviewsQuery({
+                status: selectedStatus === "all" ? undefined : selectedStatus,
+              })}
+              className="btn btn-ghost"
+            >
+              Clear
+            </Link>
+          ) : null}
         </form>
+      </section>
 
-        <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-2xl border border-amber-500/20 bg-amber-500/10 p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-200">
-              Overdue
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{overdueReviews.length}</p>
-            <p className="mt-2 text-sm text-amber-50/80">
-              These slipped past today and should be cleared first.
-            </p>
-          </div>
+      {!hasAnyProgress ? (
+        <EmptyState
+          icon="🧠"
+          title="Your review queue is empty"
+          description="Solve your first problem and mark it as solved. AlgoPilot will bring it back here right before you're likely to forget it."
+          action={
+            <Link href="/problems" className="btn btn-primary">
+              Pick a problem to solve
+            </Link>
+          }
+        />
+      ) : (
+        <>
+          {showDueSection ? (
+            <section className="space-y-4" aria-labelledby="due-heading">
+              <div className="flex items-baseline justify-between gap-3">
+                <h2 id="due-heading" className="section-title">
+                  {selectedStatus === "overdue" ? "Overdue reviews" : "Review now"}
+                </h2>
+                <span className="text-sm muted">
+                  {dueReviews.length} problem{dueReviews.length === 1 ? "" : "s"}
+                </span>
+              </div>
 
-          <div className="rounded-2xl border border-rose-500/20 bg-rose-500/10 p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-rose-200">
-              Due now
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{dueReviews.length}</p>
-            <p className="mt-2 text-sm text-rose-50/80">
-              These are ready to be reviewed immediately.
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-[#d7ff4f]/20 bg-[#d7ff4f]/10 p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#e4ff93]">
-              Due today
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{dueTodayReviews.length}</p>
-            <p className="mt-2 text-sm text-[#f0ffd1]/80">
-              Reviews scheduled for today’s calendar date.
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Upcoming
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{upcomingReviews.length}</p>
-            <p className="mt-2 text-sm text-zinc-400">
-              These are the next problems in your spaced-repetition queue.
-            </p>
-          </div>
-        </section>
-
-        <div className="flex flex-wrap gap-2">
-          <Link
-            href={buildReviewsQuery({
-              status: undefined,
-              difficulty: selectedDifficulty || undefined,
-              track: selectedTrack || undefined,
-            })}
-            className={`inline-flex items-center rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
-              selectedStatus === "all"
-                ? "border-[#d7ff4f]/30 bg-[#d7ff4f]/10 text-[#e4ff93]"
-                : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
-            }`}
-          >
-            All reviews
-          </Link>
-          <Link
-            href={buildReviewsQuery({
-              status: "overdue",
-              difficulty: selectedDifficulty || undefined,
-              track: selectedTrack || undefined,
-            })}
-            className={`inline-flex items-center rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
-              selectedStatus === "overdue"
-                ? "border-amber-400/30 bg-amber-400/10 text-amber-200"
-                : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
-            }`}
-          >
-            Overdue first
-          </Link>
-          <Link
-            href={buildReviewsQuery({
-              status: "due",
-              difficulty: selectedDifficulty || undefined,
-              track: selectedTrack || undefined,
-            })}
-            className={`inline-flex items-center rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
-              selectedStatus === "due"
-                ? "border-rose-400/30 bg-rose-400/10 text-rose-200"
-                : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
-            }`}
-          >
-            Due now
-          </Link>
-          <Link
-            href={buildReviewsQuery({
-              status: "upcoming",
-              difficulty: selectedDifficulty || undefined,
-              track: selectedTrack || undefined,
-            })}
-            className={`inline-flex items-center rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
-              selectedStatus === "upcoming"
-                ? "border-white/20 bg-white/10 text-white"
-                : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
-            }`}
-          >
-            Upcoming
-          </Link>
-        </div>
-
-        <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-            Due reviews
-          </p>
-          <div className="mt-4 space-y-3">
-            {dueReviews.length > 0 ? (
-              dueReviews.map((item) => (
-                <div
-                  key={item.problem.id}
-                  className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 md:flex-row md:items-center md:justify-between"
-                >
-                  <div>
-                    <p className="font-medium text-white">
-                      {item.problem.leetcodeId}. {item.problem.title}
-                    </p>
-                    <p className="text-sm text-zinc-400">
-                      {item.problem.difficulty} · interval {item.interval} day
-                      {item.interval === 1 ? "" : "s"} · repetitions {item.repetitions} · EF{" "}
-                      {item.easeFactor.toFixed(2)}
-                    </p>
-                    {item.problem.studyTrackMemberships.length > 0 && (
-                      <p className="mt-1 text-xs text-zinc-500">
-                        {item.problem.studyTrackMemberships
-                          .slice(0, 2)
-                          .map((membership) => membership.track.title)
-                          .join(" · ")}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {item.nextReviewDate < startOfToday ? (
-                      <span className="inline-flex items-center rounded-full border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-200">
-                        Overdue since {formatDate(item.nextReviewDate)}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center rounded-full border border-rose-500/20 bg-rose-500/10 px-3 py-1 text-xs font-medium text-rose-300">
-                        Due {formatDate(item.nextReviewDate)}
-                      </span>
-                    )}
-                    <Link
-                      href={item.problem.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center rounded-lg bg-white px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-zinc-200"
-                    >
-                      Open
+              {dueReviews.length > 0 ? (
+                <ul className="space-y-3">
+                  {dueReviews.map((item) => {
+                    const strength = memoryStrength(item.repetitions, item.easeFactor)
+                    const isOverdue = item.nextReviewDate < startOfToday
+                    const tracks = item.problem.studyTrackMemberships
+                      .slice(0, 2)
+                      .map((membership) => membership.track.title)
+                    return (
+                      <li
+                        key={item.problem.id}
+                        className={`card flex flex-col gap-4 md:flex-row md:items-center md:justify-between ${
+                          isOverdue ? "border-rose-400/20" : ""
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-2">
+                          <Link
+                            href={`/problems/${item.problem.id}`}
+                            className="block font-semibold text-white hover:underline"
+                          >
+                            {item.problem.leetcodeId}. {item.problem.title}
+                          </Link>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <DifficultyBadge difficulty={item.problem.difficulty} />
+                            <span className={`badge ${strength.cls}`} title="How well this problem has stuck">
+                              Memory: {strength.label}
+                            </span>
+                            {isOverdue ? (
+                              <span className="badge badge-overdue">
+                                Overdue since {formatDate(item.nextReviewDate)}
+                              </span>
+                            ) : (
+                              <span className="badge badge-due">Due today</span>
+                            )}
+                          </div>
+                          {tracks.length > 0 ? (
+                            <p className="text-sm muted">{tracks.join(" · ")}</p>
+                          ) : null}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <a
+                            href={item.problem.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-secondary btn-sm"
+                          >
+                            Open on LeetCode ↗
+                          </a>
+                          <MarkSolvedModal problemId={item.problem.id} isSolved isDue />
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : (
+                <EmptyState
+                  icon="✅"
+                  title={selectedStatus === "overdue" ? "Nothing overdue" : "Nothing due — nice!"}
+                  description={
+                    hasFilters
+                      ? "No reviews match these filters right now. Try clearing them, or solve a new problem to grow your review queue."
+                      : "You're all caught up. Solve a new problem to grow your review queue."
+                  }
+                  action={
+                    <Link href="/problems" className="btn btn-primary">
+                      Solve a new problem
                     </Link>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <p className="text-sm text-zinc-400">
-                No reviews are due right now. Your queue is clear.
-              </p>
-            )}
-          </div>
-        </section>
+                  }
+                />
+              )}
+            </section>
+          ) : null}
 
-        <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-            Upcoming reviews
-          </p>
-          <div className="mt-4 space-y-3">
-            {upcomingReviews.length > 0 ? (
-              upcomingReviews.map((item) => (
-                <div
-                  key={`${item.problem.id}-${item.nextReviewDate.toISOString()}`}
-                  className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 md:flex-row md:items-center md:justify-between"
-                >
-                  <div>
-                    <p className="font-medium text-white">
-                      {item.problem.leetcodeId}. {item.problem.title}
-                    </p>
-                    <p className="text-sm text-zinc-400">
-                      {item.problem.difficulty} · interval {item.interval} day
-                      {item.interval === 1 ? "" : "s"} · repetitions {item.repetitions}
-                    </p>
-                    {item.problem.studyTrackMemberships.length > 0 && (
-                      <p className="mt-1 text-xs text-zinc-500">
-                        {item.problem.studyTrackMemberships
-                          .slice(0, 2)
-                          .map((membership) => membership.track.title)
-                          .join(" · ")}
-                      </p>
-                    )}
-                  </div>
-                  <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                    Next review {formatDate(item.nextReviewDate)}
+          {showUpcomingSection ? (
+            <section className="space-y-4" aria-labelledby="upcoming-heading">
+              <div className="flex items-baseline justify-between gap-3">
+                <h2 id="upcoming-heading" className="section-title">
+                  Coming up
+                </h2>
+                {allUpcoming.length > UPCOMING_LIMIT ? (
+                  <span className="text-sm muted">
+                    Showing next {UPCOMING_LIMIT} of {allUpcoming.length}
                   </span>
-                </div>
-              ))
-            ) : (
-              <p className="text-sm text-zinc-400">
-                No upcoming reviews found yet.
-              </p>
-            )}
-          </div>
-        </section>
+                ) : null}
+              </div>
 
-        <div className="flex flex-wrap gap-3">
-          <Link
-            href="/dashboard"
-            className="ui-primary-button"
-          >
-            Back to dashboard
-          </Link>
-          <Link
-            href="/problems"
-            className="inline-flex items-center rounded-lg border border-white/10 bg-white/5 px-5 py-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10"
-          >
-            Open problem library
-          </Link>
-        </div>
-      </div>
+              {upcomingGroups.length > 0 ? (
+                <div className="space-y-6">
+                  {upcomingGroups.map((group) => (
+                    <div key={group.label} className="space-y-2">
+                      <p className="eyebrow">{group.label}</p>
+                      <ul className="card divide-y divide-[var(--line)] p-0">
+                        {group.items.map((item) => {
+                          const strength = memoryStrength(item.repetitions, item.easeFactor)
+                          return (
+                            <li
+                              key={`${item.problem.id}-${item.nextReviewDate.toISOString()}`}
+                              className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                            >
+                              <Link
+                                href={`/problems/${item.problem.id}`}
+                                className="min-w-0 truncate text-sm font-medium text-[var(--text-2)] hover:text-white"
+                              >
+                                {item.problem.leetcodeId}. {item.problem.title}
+                              </Link>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <DifficultyBadge difficulty={item.problem.difficulty} />
+                                <span className={`badge ${strength.cls}`}>{strength.label}</span>
+                                <span className="text-xs muted">{formatDate(item.nextReviewDate)}</span>
+                              </div>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon="📭"
+                  title="Nothing scheduled yet"
+                  description={
+                    hasFilters
+                      ? "No upcoming reviews match these filters."
+                      : "Once you review a problem, its next visit will show up here."
+                  }
+                  action={
+                    <Link href="/problems" className="btn btn-secondary">
+                      Browse problems
+                    </Link>
+                  }
+                />
+              )}
+            </section>
+          ) : null}
+        </>
+      )}
     </main>
   )
 }

@@ -12,7 +12,7 @@ function runTests() {
   assert.strictEqual(Math.round(res.nextEaseFactor * 100) / 100, 2.5);
   console.log("Test 1 passed.");
 
-  // Test 2: Second review, quality >= 3
+  // Test 2: Second review uses the SM-2 fixed six-day interval
   res = calculateSM2(4, 1, 2.5, 1);
   assert.strictEqual(res.nextInterval, 6);
   assert.strictEqual(res.nextRepetitions, 2);
@@ -36,6 +36,12 @@ function runTests() {
   res = calculateSM2(0, 0, 1.3, 0);
   assert.strictEqual(res.nextEaseFactor, 1.3);
   console.log("Test 5 passed.");
+
+  // Regression test: the second successful review must always use six days
+  res = calculateSM2(5, 1, 2.8, 99);
+  assert.strictEqual(res.nextInterval, 6);
+  assert.strictEqual(res.nextRepetitions, 2);
+  console.log("Test 6 passed.");
 
   console.log("All tests passed!");
 }
