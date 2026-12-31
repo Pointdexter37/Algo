@@ -5,6 +5,9 @@ import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { saveUserPreferences } from "@/app/actions/preferences"
 import { CURATED_TRACKS } from "@/lib/studyTracks"
+import { PageHeader, ProgressBar } from "@/components/ui"
+
+export const metadata = { title: "Roadmap" }
 
 function normalizeRoadmapSelection(value: string | null | undefined) {
   const trimmed = value?.trim()
@@ -27,7 +30,7 @@ export default async function RoadmapPage() {
   const session = await getServerSession(authOptions)
 
   if (!session?.user?.id) {
-    redirect("/api/auth/signin?callbackUrl=/roadmap")
+    redirect("/signin?callbackUrl=/roadmap")
   }
 
   const preferences = await prisma.userPreference.findUnique({
@@ -35,14 +38,9 @@ export default async function RoadmapPage() {
   })
 
   const selectedRoadmap = normalizeRoadmapSelection(preferences?.targetRoadmap)
+  const now = new Date()
   const daysUntilInterview = preferences?.targetInterviewDate
-    ? Math.max(
-        0,
-        Math.ceil(
-          (preferences.targetInterviewDate.getTime() - new Date().getTime()) /
-            (1000 * 60 * 60 * 24),
-        ),
-      )
+    ? Math.max(0, Math.ceil((preferences.targetInterviewDate.getTime() - now.getTime()) / 86_400_000))
     : null
 
   const progress = await prisma.userProgress.findMany({
@@ -52,9 +50,7 @@ export default async function RoadmapPage() {
 
   const solvedProblemIds = new Set(progress.map((item) => item.problemId))
   const dueProblemIds = new Set(
-    progress
-      .filter((item) => item.nextReviewDate && item.nextReviewDate <= new Date())
-      .map((item) => item.problemId),
+    progress.filter((item) => item.nextReviewDate <= now).map((item) => item.problemId),
   )
 
   const trackSummaries = await Promise.all(
@@ -67,162 +63,116 @@ export default async function RoadmapPage() {
             select: {
               problemId: true,
               position: true,
-              problem: { select: { leetcodeId: true, title: true } },
+              problem: { select: { id: true, leetcodeId: true, title: true } },
             },
           },
         },
       })
 
-      const problemIds = trackMembership?.problems.map((membership) => membership.problemId) ?? []
-      const solved = problemIds.filter((problemId) => solvedProblemIds.has(problemId)).length
-      const due = problemIds.filter((problemId) => dueProblemIds.has(problemId)).length
-      const completion = problemIds.length === 0 ? 0 : Math.round((solved / problemIds.length) * 100)
+      const problems = trackMembership?.problems ?? []
+      const solved = problems.filter((m) => solvedProblemIds.has(m.problemId)).length
+      const due = problems.filter((m) => dueProblemIds.has(m.problemId)).length
+      const completion = problems.length === 0 ? 0 : Math.round((solved / problems.length) * 100)
 
       return {
         ...track,
-        total: problemIds.length,
+        total: problems.length,
         solved,
         due,
         completion,
-        sequencePreview: trackMembership?.problems.slice(0, 5).map((membership) => ({
-          position: membership.position,
-          leetcodeId: membership.problem.leetcodeId,
-          title: membership.problem.title,
-        })) ?? [],
+        preview: problems.slice(0, 5).map((m) => ({
+          id: m.problem.id,
+          position: m.position,
+          leetcodeId: m.problem.leetcodeId,
+          title: m.problem.title,
+          solved: solvedProblemIds.has(m.problemId),
+          due: dueProblemIds.has(m.problemId),
+        })),
       }
     }),
   )
 
   return (
-    <main className="app-shell min-h-screen px-4 py-10 text-zinc-100 sm:px-6 sm:py-12">
-      <div className="mx-auto max-w-5xl space-y-8">
-        <section className="space-y-3">
-          <p className="eyebrow">Study tracks</p>
-          <h1 className="text-4xl font-extrabold tracking-tight text-white">
-            Choose your problem roadmap
-          </h1>
-          <p className="max-w-2xl text-sm leading-6 text-zinc-400">
-            Pick the path you want AlgoPilot to optimize for. Each track shows how much of the set
-            you have already completed and what is due for review.
-          </p>
-          {daysUntilInterview !== null ? (
-            <p className="inline-flex rounded-full border border-[#d7ff4f]/20 bg-[#d7ff4f]/[0.08] px-3 py-1.5 text-sm text-[#e4ff93]">
-              {daysUntilInterview === 0 ? "Interview target is today." : `${daysUntilInterview} days until your interview target.`}
-            </p>
-          ) : null}
-        </section>
+    <main className="page space-y-8">
+      <PageHeader
+        eyebrow="Study tracks"
+        title="Your roadmap"
+        description="Pick one curated sheet to follow in order. You can switch tracks anytime without losing your progress."
+        actions={
+          daysUntilInterview !== null ? (
+            <span className="badge badge-info">
+              🎯 {daysUntilInterview === 0 ? "Interview is today" : `${daysUntilInterview} days to interview`}
+            </span>
+          ) : null
+        }
+      />
 
-        <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {trackSummaries.map((item) => {
-            const selected = selectedRoadmap === item.title
+      <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {trackSummaries.map((item) => {
+          const selected = selectedRoadmap === item.title
 
-            return (
-              <form key={item.slug} action={saveUserPreferences}>
-                <input type="hidden" name="targetRoadmap" value={item.title} />
-                <div
-                  className={`flex h-full flex-col gap-4 rounded-2xl border p-5 ${
-                    selected
-                      ? "border-[#d7ff4f]/35 bg-[#d7ff4f]/[0.08] shadow-[0_18px_50px_rgba(215,255,79,0.06)]"
-                      : "app-surface"
-                  }`}
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <h2 className="text-lg font-semibold text-white">{item.title}</h2>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                          selected
-                            ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-300"
-                            : "border-white/10 bg-white/5 text-zinc-300"
-                        }`}
-                      >
-                        {selected ? "Selected" : "Available"}
-                      </span>
-                    </div>
-                    <p className="text-sm text-zinc-400">{item.description}</p>
+          return (
+            <form key={item.slug} action={saveUserPreferences} className="flex">
+              <input type="hidden" name="targetRoadmap" value={item.title} />
+              <div className={`card flex w-full flex-col gap-4 ${selected ? "card-accent" : ""}`}>
+                <div className="space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="text-lg font-semibold text-white">{item.title}</h2>
+                    {selected ? <span className="badge badge-accent">Active</span> : null}
                   </div>
-
-                  <div className="space-y-2 rounded-xl border border-white/8 bg-black/20 p-3">
-                    <div className="flex items-center justify-between text-xs text-zinc-300">
-                      <span>Progress</span>
-                      <span>{item.completion}%</span>
-                    </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-white/5">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#d7ff4f] to-[#a7ffb4]"
-                        style={{ width: `${item.completion}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-zinc-400">
-                      <span>{item.solved} solved</span>
-                      <span>{item.due} due</span>
-                    </div>
-                  </div>
-
-                  <div className="mt-auto space-y-3">
-                    <div className="flex items-center justify-between text-sm text-zinc-300">
-                      <span>{item.total} problems</span>
-                      <span className="text-[#e4ff93]">{item.total === 0 ? "No data" : `${item.completion}% complete`}</span>
-                    </div>
-                    {item.sequencePreview.length > 0 ? (
-                      <div className="rounded-xl border border-white/8 bg-black/20 p-3">
-                        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-zinc-500">
-                          Sequence starts with
-                        </p>
-                        <ol className="mt-2 space-y-1 text-xs text-zinc-400">
-                          {item.sequencePreview.map((problem) => (
-                            <li key={problem.position}>
-                              <span className="mr-2 text-zinc-600">{problem.position}.</span>
-                              {problem.leetcodeId}. {problem.title}
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    ) : null}
-
-                    {!selected ? (
-                      <button
-                        type="submit"
-                        className="inline-flex w-full items-center justify-center rounded-md border border-white/10 bg-white/6 px-3 py-2 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10"
-                      >
-                        Select track
-                      </button>
-                    ) : (
-                      <Link
-                        href={`/problems?track=${item.slug}&sort=recommended`}
-                        className="inline-flex w-full items-center justify-center rounded-md border border-emerald-400/20 bg-emerald-500/10 px-3 py-2 text-sm font-medium text-emerald-300 transition-colors hover:bg-emerald-500/20"
-                      >
-                        Continue sequence
-                      </Link>
-                    )}
-                  </div>
+                  <p className="text-sm muted">{item.description}</p>
                 </div>
-              </form>
-            )
-          })}
-        </section>
 
-        <div className="flex flex-wrap gap-3">
-          <Link
-            href="/dashboard"
-            className="accent-button inline-flex items-center rounded-lg px-5 py-3 text-sm font-bold transition-colors"
-          >
-            Open dashboard
-          </Link>
-          <Link
-            href="/problems"
-            className="inline-flex items-center rounded-lg border border-white/10 bg-white/5 px-5 py-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10"
-          >
-            Open problem library
-          </Link>
-          <Link
-            href="/onboarding"
-            className="inline-flex items-center rounded-lg border border-white/10 bg-white/5 px-5 py-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10"
-          >
-            Change track
-          </Link>
-        </div>
-      </div>
+                <div className="card-inset space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-white">
+                      {item.solved} / {item.total} solved
+                    </span>
+                    <span className="muted">{item.completion}%</span>
+                  </div>
+                  <ProgressBar value={item.solved} max={item.total || 1} label={`${item.title} progress`} />
+                  {item.due > 0 ? (
+                    <p className="text-xs text-amber-300">{item.due} due for review</p>
+                  ) : null}
+                </div>
+
+                {item.preview.length > 0 ? (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wider muted">First few problems</p>
+                    <ol className="space-y-1.5 text-sm">
+                      {item.preview.map((p) => (
+                        <li key={p.id} className="flex items-center justify-between gap-2">
+                          <Link href={`/problems/${p.id}`} className="truncate text-[var(--text-2)] hover:text-white">
+                            <span className="mr-1.5 muted">{p.position}.</span>
+                            {p.title}
+                          </Link>
+                          {p.due ? (
+                            <span className="badge badge-due shrink-0">Due</span>
+                          ) : p.solved ? (
+                            <span className="text-xs font-semibold text-emerald-300 shrink-0">✓</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                ) : null}
+
+                <div className="mt-auto pt-2">
+                  {selected ? (
+                    <Link href={`/problems?track=${item.slug}&sort=recommended`} className="btn btn-primary w-full">
+                      Continue this track →
+                    </Link>
+                  ) : (
+                    <button type="submit" className="btn btn-secondary w-full">
+                      Switch to this track
+                    </button>
+                  )}
+                </div>
+              </div>
+            </form>
+          )
+        })}
+      </section>
     </main>
   )
 }

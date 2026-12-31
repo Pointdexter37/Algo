@@ -4,6 +4,9 @@ import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { CURATED_TRACKS } from "@/lib/studyTracks"
+import { DifficultyBadge, EmptyState, Explainer, ProgressBar, StatCard, relativeDay } from "@/components/ui"
+
+export const metadata = { title: "Today" }
 
 function getDateKey(date: Date) {
   return new Intl.DateTimeFormat("en-CA", {
@@ -17,32 +20,30 @@ function shiftDateKey(dateKey: string, days: number) {
   return date.toISOString().slice(0, 10)
 }
 
-function getCurrentStreak(submittedAtList: Date[]) {
+function getCurrentStreak(submittedAtList: Date[], todayKey: string) {
   const uniqueDays = new Set(submittedAtList.map(getDateKey))
   if (uniqueDays.size === 0) {
-    return { currentStreak: 0, lastActiveDate: null }
+    return { currentStreak: 0, activeToday: false }
   }
 
-  const sortedDays = Array.from(uniqueDays).sort().reverse()
+  // A streak is still "alive" if the user practised today or yesterday.
+  const activeToday = uniqueDays.has(todayKey)
+  let cursor = activeToday ? todayKey : shiftDateKey(todayKey, 1)
   let currentStreak = 0
-  let cursor = sortedDays[0]
 
   while (uniqueDays.has(cursor)) {
     currentStreak += 1
     cursor = shiftDateKey(cursor, 1)
   }
 
-  return {
-    currentStreak,
-    lastActiveDate: sortedDays[0],
-  }
+  return { currentStreak, activeToday }
 }
 
-function getTopTopics(items: { topicTags: string }[], limit = 4) {
+function getTopTopics(items: { topicTags: string }[], limit = 5) {
   const counts = new Map<string, number>()
 
   for (const item of items) {
-    for (const tag of item.topicTags.split(", ").filter(Boolean)) {
+    for (const tag of item.topicTags.split(",").map((t) => t.trim()).filter(Boolean)) {
       counts.set(tag, (counts.get(tag) ?? 0) + 1)
     }
   }
@@ -61,6 +62,17 @@ function getTimeKey(date: Date) {
   }).format(date)
 }
 
+function getGreeting(date: Date) {
+  const hour = Number(getTimeKey(date).slice(0, 2))
+  if (hour < 12) return "Good morning"
+  if (hour < 17) return "Good afternoon"
+  return "Good evening"
+}
+
+function formatShortDate(date: Date) {
+  return new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" }).format(date)
+}
+
 function getTrackSlug(targetRoadmap: string | null | undefined) {
   return CURATED_TRACKS.find((track) => track.title === targetRoadmap)?.slug
 }
@@ -69,69 +81,60 @@ export default async function DashboardPage() {
   const session = await getServerSession(authOptions)
 
   if (!session?.user?.id) {
-    redirect("/api/auth/signin?callbackUrl=/dashboard")
+    redirect("/signin?callbackUrl=/dashboard")
   }
 
   const userId = session.user.id
-  const weekStart = new Date()
-  weekStart.setDate(weekStart.getDate() - 7)
-
-  const [preferences, progress, submissions, weeklySubmissions] = await Promise.all([
-    prisma.userPreference.findUnique({ where: { userId } }),
-    prisma.userProgress.findMany({
-      where: { userId },
-      select: {
-        problemId: true,
-        nextReviewDate: true,
-        problem: {
-          select: {
-            id: true,
-            leetcodeId: true,
-            title: true,
-            url: true,
-            difficulty: true,
-            topicTags: true,
-          },
-        },
-      },
-    }),
-    prisma.submission.findMany({
-      where: { userId },
-      select: {
-        submittedAt: true,
-        status: true,
-        timeSpent: true,
-        problem: {
-          select: {
-            leetcodeId: true,
-            title: true,
-            difficulty: true,
-          },
-        },
-      },
-      orderBy: { submittedAt: "desc" },
-      take: 5,
-    }),
-    prisma.submission.count({
-      where: {
-        userId,
-        submittedAt: {
-          gte: weekStart,
-        },
-      },
-    }),
-  ])
-
   const now = new Date()
   const todayKey = getDateKey(now)
   const startOfToday = new Date(`${todayKey}T00:00:00+05:30`)
-  const todaySubmissions = await prisma.submission.findMany({
-    where: {
-      userId,
-      submittedAt: { gte: startOfToday },
-    },
-    select: { problemId: true },
-  })
+  const weekStart = new Date(now)
+  weekStart.setDate(weekStart.getDate() - 7)
+  const streakWindowStart = new Date(now)
+  streakWindowStart.setDate(streakWindowStart.getDate() - 120)
+
+  const [preferences, progress, recentSubmissions, weeklySubmissions, streakSubmissions, todaySubmissions] =
+    await Promise.all([
+      prisma.userPreference.findUnique({ where: { userId } }),
+      prisma.userProgress.findMany({
+        where: { userId },
+        select: {
+          problemId: true,
+          nextReviewDate: true,
+          problem: {
+            select: {
+              id: true,
+              leetcodeId: true,
+              title: true,
+              url: true,
+              difficulty: true,
+              topicTags: true,
+            },
+          },
+        },
+      }),
+      prisma.submission.findMany({
+        where: { userId },
+        select: {
+          submittedAt: true,
+          status: true,
+          timeSpent: true,
+          problem: { select: { id: true, leetcodeId: true, title: true, difficulty: true } },
+        },
+        orderBy: { submittedAt: "desc" },
+        take: 5,
+      }),
+      prisma.submission.count({ where: { userId, submittedAt: { gte: weekStart } } }),
+      prisma.submission.findMany({
+        where: { userId, submittedAt: { gte: streakWindowStart } },
+        select: { submittedAt: true },
+      }),
+      prisma.submission.findMany({
+        where: { userId, submittedAt: { gte: startOfToday } },
+        select: { problemId: true },
+      }),
+    ])
+
   const trackSlug = getTrackSlug(preferences?.targetRoadmap)
   const selectedTrack = trackSlug
     ? await prisma.studyTrack.findUnique({
@@ -141,388 +144,357 @@ export default async function DashboardPage() {
             orderBy: { position: "asc" },
             select: {
               problem: {
-                select: {
-                  id: true,
-                  leetcodeId: true,
-                  title: true,
-                  url: true,
-                  difficulty: true,
-                  topicTags: true,
-                },
+                select: { id: true, leetcodeId: true, title: true, url: true, difficulty: true, topicTags: true },
               },
             },
           },
         },
       })
     : null
-  const planProblems = selectedTrack?.problems.map((item) => item.problem) ??
+  const planProblems =
+    selectedTrack?.problems.map((item) => item.problem) ??
     (await prisma.problem.findMany({
       orderBy: { leetcodeId: "asc" },
       take: 250,
-      select: {
-        id: true,
-        leetcodeId: true,
-        title: true,
-        url: true,
-        difficulty: true,
-        topicTags: true,
-      },
+      select: { id: true, leetcodeId: true, title: true, url: true, difficulty: true, topicTags: true },
     }))
+
+  const progressByProblem = new Map(progress.map((item) => [item.problemId, item]))
   const planProblemIds = new Set(planProblems.map((problem) => problem.id))
   const completedToday = new Set(todaySubmissions.map((submission) => submission.problemId))
-  const dueProgress = progress.filter((item) => item.nextReviewDate <= now)
+  const dueProgress = progress
+    .filter((item) => item.nextReviewDate <= now)
+    .sort((a, b) => a.nextReviewDate.getTime() - b.nextReviewDate.getTime())
   const dueCount = dueProgress.length
+  const overdueCount = dueProgress.filter((item) => item.nextReviewDate < startOfToday).length
   const solvedCount = progress.length
-  const streak = getCurrentStreak(submissions.map((item) => item.submittedAt))
-  const hasActivityToday = completedToday.size > 0
+  const isNewUser = solvedCount === 0
+  const streak = getCurrentStreak(streakSubmissions.map((item) => item.submittedAt), todayKey)
   const dailyGoal = Math.max(1, preferences?.dailyGoal ?? 3)
   const weeklyGoal = dailyGoal * 7
-  const weeklyProgressPercent = Math.min(100, Math.round((weeklySubmissions / weeklyGoal) * 100))
-  const nextMilestone =
-    solvedCount < 10 ? 10 : solvedCount < 25 ? 25 : solvedCount < 50 ? 50 : solvedCount < 100 ? 100 : solvedCount + 25
-  const dailyGoalCompleted = Array.from(completedToday).filter((problemId) =>
-    planProblemIds.has(problemId),
-  ).length
-  const dailyGoalPercent = Math.min(100, Math.round((dailyGoalCompleted / dailyGoal) * 100))
+  const dailyGoalCompleted = Array.from(completedToday).filter((id) => planProblemIds.has(id) || progressByProblem.has(id)).length
+  const dailyGoalMet = dailyGoalCompleted >= dailyGoal
   const reminderTime = preferences?.studyReminderTime ?? ""
-  const currentTimeKey = getTimeKey(now)
   const shouldShowReminder =
-    Boolean(preferences?.studyReminderEnabled && reminderTime) &&
-    !hasActivityToday &&
-    currentTimeKey >= reminderTime
+    Boolean(preferences?.studyReminderEnabled && reminderTime) && !streak.activeToday && getTimeKey(now) >= reminderTime
   const difficultyCounts = progress.reduce(
     (acc, item) => {
-      const difficulty = item.problem.difficulty
-      acc[difficulty] = (acc[difficulty] ?? 0) + 1
+      acc[item.problem.difficulty] = (acc[item.problem.difficulty] ?? 0) + 1
       return acc
     },
     { Easy: 0, Medium: 0, Hard: 0 } as Record<string, number>,
   )
   const topWeakTopics = getTopTopics(dueProgress.map((item) => item.problem))
-  const duePlanProblem = planProblems.find(
-    (problem) => progress.some(
-      (item) => item.problemId === problem.id && item.nextReviewDate <= now,
-    ),
-  )
+
   const lastSolvedPlanIndex = planProblems.reduce(
-    (lastIndex, problem, index) => (progress.some((item) => item.problemId === problem.id) ? index : lastIndex),
+    (lastIndex, problem, index) => (progressByProblem.has(problem.id) ? index : lastIndex),
     -1,
   )
-  const nextSequentialPlanProblem = planProblems.find(
-    (problem, index) => index > lastSolvedPlanIndex && !progress.some((item) => item.problemId === problem.id),
-  )
-  const nextPlanProblem =
-    duePlanProblem ??
-    nextSequentialPlanProblem ??
-    planProblems.find((problem) => !progress.some((item) => item.problemId === problem.id)) ??
+  const nextNewProblem =
+    planProblems.find((problem, index) => index > lastSolvedPlanIndex && !progressByProblem.has(problem.id)) ??
+    planProblems.find((problem) => !progressByProblem.has(problem.id)) ??
     null
-  const planActionQuery = trackSlug
-    ? `track=${trackSlug}&${duePlanProblem ? "status=due" : "status=unsolved"}`
-    : duePlanProblem
-      ? "status=due"
-      : "status=unsolved"
+  const trackSolved = planProblems.filter((problem) => progressByProblem.has(problem.id)).length
+
+  const upcoming = progress
+    .filter((item) => item.nextReviewDate > now)
+    .sort((a, b) => a.nextReviewDate.getTime() - b.nextReviewDate.getTime())
+  const nextUpcoming = upcoming[0]
+
+  const daysToInterview = preferences?.targetInterviewDate
+    ? Math.ceil((preferences.targetInterviewDate.getTime() - now.getTime()) / 86_400_000)
+    : null
+
+  const firstName = session.user.name?.split(" ")[0]
+  const problemsQuery = trackSlug ? `?track=${trackSlug}&status=unsolved` : "?status=unsolved"
 
   return (
-    <main className="app-shell px-6 py-12 text-zinc-100">
-      <div className="mx-auto max-w-6xl space-y-8">
-        <section className="space-y-3">
-          <p className="eyebrow">
-            Dashboard
+    <main className="page space-y-8">
+      {/* Greeting */}
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-sm muted">
+            {new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long" }).format(now)}
           </p>
-          <h1 className="text-4xl font-extrabold tracking-tight text-white">
-            Today’s study view
+          <h1 className="page-title mt-1">
+            {getGreeting(now)}
+            {firstName ? `, ${firstName}` : ""} 👋
           </h1>
-          <p className="max-w-2xl text-sm leading-6 text-zinc-400">
-            This page summarizes your current pace, review load, and study settings in one
-            place.
+          <p className="page-subtitle">
+            {isNewUser
+              ? "Welcome to AlgoPilot. Let's get your first problem done."
+              : dueCount > 0
+                ? `You have ${dueCount} problem${dueCount === 1 ? "" : "s"} to review. Start there — it only takes a few minutes.`
+                : "No reviews due. A great day to learn something new."}
           </p>
-        </section>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {preferences?.targetRoadmap ? <span className="badge">📚 {preferences.targetRoadmap}</span> : null}
+          {daysToInterview !== null && daysToInterview >= 0 ? (
+            <span className="badge badge-info">🎯 {daysToInterview} days to interview</span>
+          ) : null}
+        </div>
+      </header>
 
-        <section className="grid gap-4 md:grid-cols-[1.7fr_0.8fr_0.8fr]">
-          <div className="app-surface rounded-2xl bg-[linear-gradient(135deg,rgba(215,255,79,0.13),rgba(255,255,255,0.025)_52%,rgba(255,255,255,0.01))] p-5">
-            <p className="eyebrow">
-              Today’s focus
-            </p>
-            <h2 className="mt-3 text-2xl font-bold text-white">
-              {dueCount > 0 ? "Review due problems first" : "Solve one new problem today"}
-            </h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-300">
-              {dueCount > 0
-                ? "Your spaced-repetition queue already has items waiting. Clear those before starting new work."
-                : "Your review queue is clear, so the next best move is to build momentum with a fresh problem."}
-            </p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                {preferences?.targetRoadmap ?? "No roadmap set"}
-              </span>
-              <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                Goal: {preferences?.dailyGoal ?? 3} / day
-              </span>
-              <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                {preferences?.preferredDifficulty ?? "Any difficulty"}
-              </span>
-            </div>
-            <div className="mt-5 rounded-xl border border-[#d7ff4f]/15 bg-black/20 p-4">
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <span className="font-medium text-zinc-200">Today’s plan</span>
-                <span className="text-zinc-400">
-                  {dailyGoalCompleted} / {dailyGoal} complete
+      {shouldShowReminder ? (
+        <div className="flex items-start gap-3 rounded-[var(--radius)] border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-sm text-amber-100">
+          <span aria-hidden="true">⏰</span>
+          <p>
+            It&apos;s past your {reminderTime} study time and you haven&apos;t practised yet today. Even one review keeps your
+            streak alive.
+          </p>
+        </div>
+      ) : null}
+
+      {/* Primary action */}
+      {isNewUser ? (
+        <section className="card card-accent p-6 sm:p-8 animate-fade-up">
+          <p className="eyebrow">Getting started</p>
+          <h2 className="mt-2 text-2xl font-bold text-white">How AlgoPilot works</h2>
+          <p className="mt-1 max-w-2xl muted">
+            Most people forget a problem a few weeks after solving it. AlgoPilot brings each one back right before you
+            would forget, so the pattern sticks for your interviews.
+          </p>
+          <ol className="mt-6 grid gap-3 sm:grid-cols-3">
+            {[
+              { n: 1, title: "Solve a problem", body: "Open it on LeetCode and solve it like you normally would." },
+              { n: 2, title: "Tell us how it felt", body: "Come back and click “I solved it”. Pick Easy, Okay, Hard or Couldn’t solve." },
+              { n: 3, title: "Review when reminded", body: "It shows up in Reviews later. Harder problems come back sooner." },
+            ].map((step) => (
+              <li key={step.n} className="card-inset">
+                <span className="grid h-7 w-7 place-items-center rounded-full bg-[var(--accent)] text-sm font-bold text-[var(--accent-ink)]">
+                  {step.n}
                 </span>
+                <p className="mt-3 font-semibold text-white">{step.title}</p>
+                <p className="mt-1 text-sm muted">{step.body}</p>
+              </li>
+            ))}
+          </ol>
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            {nextNewProblem ? (
+              <Link href="/session" className="btn btn-primary btn-lg">
+                Start my first problem →
+              </Link>
+            ) : null}
+            <Link href={`/problems${problemsQuery}`} className="btn btn-secondary btn-lg">
+              Browse problems
+            </Link>
+            {!preferences ? (
+              <Link href="/onboarding" className="btn btn-ghost">
+                Set my study goals first
+              </Link>
+            ) : null}
+          </div>
+        </section>
+      ) : (
+        <section className="grid gap-4 lg:grid-cols-[1.6fr_1fr]">
+          <div className="card card-accent p-6 animate-fade-up">
+            <p className="eyebrow">{dueCount > 0 ? "Step 1 · Review" : "Next up · New problem"}</p>
+            <h2 className="mt-2 text-2xl font-bold text-white">
+              {dueCount > 0
+                ? `Review ${dueCount} problem${dueCount === 1 ? "" : "s"}`
+                : nextNewProblem
+                  ? nextNewProblem.title
+                  : "You've finished your track 🎉"}
+            </h2>
+            <p className="mt-1 muted">
+              {dueCount > 0
+                ? overdueCount > 0
+                  ? `${overdueCount} ${overdueCount === 1 ? "is" : "are"} overdue. Re-solve each one, then rate how it felt.`
+                  : "These are fading from memory. Re-solve each one, then rate how it felt."
+                : nextNewProblem
+                  ? "Your review queue is clear, so the best move now is a fresh problem from your track."
+                  : "Every problem in your track is solved. Pick another track or keep up with reviews."}
+            </p>
+
+            {dueCount > 0 ? (
+              <ul className="mt-5 space-y-2">
+                {dueProgress.slice(0, 3).map((item) => (
+                  <li key={item.problemId} className="card-inset flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-white">
+                        {item.problem.leetcodeId}. {item.problem.title}
+                      </p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        <DifficultyBadge difficulty={item.problem.difficulty} />
+                        <span className={`badge ${item.nextReviewDate < startOfToday ? "badge-overdue" : "badge-due"}`}>
+                          {item.nextReviewDate < startOfToday ? `Overdue · ${relativeDay(item.nextReviewDate, now)}` : "Due today"}
+                        </span>
+                      </div>
+                    </div>
+                    <a href={item.problem.url} target="_blank" rel="noopener noreferrer" className="btn btn-ghost btn-sm shrink-0">
+                      Open ↗
+                    </a>
+                  </li>
+                ))}
+                {dueCount > 3 ? <li className="pl-1 text-sm muted">+ {dueCount - 3} more</li> : null}
+              </ul>
+            ) : nextNewProblem ? (
+              <div className="mt-5 flex flex-wrap gap-1.5">
+                <DifficultyBadge difficulty={nextNewProblem.difficulty} />
+                {nextNewProblem.topicTags
+                  .split(",")
+                  .map((t) => t.trim())
+                  .filter(Boolean)
+                  .slice(0, 3)
+                  .map((tag) => (
+                    <span key={tag} className="badge">
+                      {tag}
+                    </span>
+                  ))}
               </div>
-              <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/5">
-                <div
-                  className="h-full rounded-full bg-[#d7ff4f] transition-all"
-                  style={{ width: `${dailyGoalPercent}%` }}
-                />
-              </div>
-              <p className="mt-3 text-sm text-zinc-400">
-                {nextPlanProblem
-                  ? `${duePlanProblem ? "Next review" : "Next problem"}: ${nextPlanProblem.title}`
-                  : "You have completed every problem in this roadmap."}
-              </p>
-              {nextPlanProblem ? (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Link href="/session" className="ui-primary-button">
-                    Start today&apos;s session
-                  </Link>
-                  <Link href={`/problems?${planActionQuery}`} className="ui-muted-button">
-                    Browse queue
-                  </Link>
-                </div>
-              ) : null}
+            ) : null}
+
+            <div className="mt-6 flex flex-wrap gap-3">
+              <Link href="/session" className="btn btn-primary btn-lg">
+                {dueCount > 0 ? "Start reviewing →" : "Start today's session →"}
+              </Link>
+              <Link href={dueCount > 0 ? "/reviews?status=due" : `/problems${problemsQuery}`} className="btn btn-secondary btn-lg">
+                {dueCount > 0 ? "See all reviews" : "Browse problems"}
+              </Link>
             </div>
           </div>
 
-          <div className="app-surface rounded-2xl p-5">
-            <p className="eyebrow">
-              Solved
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{solvedCount}</p>
-            <p className="mt-2 text-sm text-zinc-400">
-              Problems tracked in your progress history.
-            </p>
-          </div>
-
-          <div className="app-surface rounded-2xl p-5">
-            <p className="eyebrow">
-              Due now
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{dueCount}</p>
-            <p className="mt-2 text-sm text-zinc-400">
-              Items that need a review before you move on.
-            </p>
-          </div>
-        </section>
-
-        {shouldShowReminder && (
-          <section className="rounded-2xl border border-amber-500/20 bg-amber-500/10 px-5 py-4 text-amber-100">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-amber-200">
-              Study reminder
-            </p>
-            <p className="mt-2 text-sm leading-6 text-amber-50">
-              Your reminder is set for {reminderTime}. You have not logged activity today yet,
-              so this is a good time to open the problem library and clear your next review.
-            </p>
-          </section>
-        )}
-
-        <section className="grid gap-4 md:grid-cols-2">
-          <div className="app-surface rounded-2xl border-[#d7ff4f]/15 p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Study streak
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{streak.currentStreak} days</p>
-            <p className="mt-2 text-sm text-zinc-400">
-              Last active: {streak.lastActiveDate ?? "No activity yet"}
-            </p>
-          </div>
-
-          <div className="app-surface rounded-2xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Target date
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">
-              {preferences?.targetInterviewDate
-                ? preferences.targetInterviewDate.toISOString().slice(0, 10)
-                : "Not set"}
-            </p>
-            <p className="mt-2 text-sm text-zinc-400">
-              Use this to pace your roadmap and review frequency.
-            </p>
-          </div>
-        </section>
-
-        <section className="grid gap-4 md:grid-cols-2">
-          <div className="app-surface rounded-2xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Weekly momentum
-            </p>
-            <div className="mt-4 flex items-end justify-between gap-3">
-              <p className="text-3xl font-bold text-white">{weeklySubmissions} / {weeklyGoal}</p>
-              <p className="text-sm text-zinc-400">{weeklyProgressPercent}%</p>
+          {/* Daily goal */}
+          <div className="card flex flex-col">
+            <div className="flex items-center justify-between">
+              <h2 className="section-title">Today&apos;s goal</h2>
+              {dailyGoalMet ? <span className="badge badge-done">Done ✓</span> : null}
             </div>
-            <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/5">
-              <div className="h-full rounded-full bg-[#d7ff4f]" style={{ width: `${weeklyProgressPercent}%` }} />
+            <p className="mt-4 text-4xl font-bold text-white">
+              {Math.min(dailyGoalCompleted, dailyGoal)}
+              <span className="text-xl font-medium muted"> / {dailyGoal}</span>
+            </p>
+            <p className="text-sm muted">problems practised today</p>
+            <div className="mt-4">
+              <ProgressBar value={dailyGoalCompleted} max={dailyGoal} label="Daily goal progress" />
             </div>
-            <p className="mt-3 text-sm text-zinc-400">
-              {weeklySubmissions >= weeklyGoal
-                ? "Weekly goal complete. Keep the streak going with a review."
-                : `${weeklyGoal - weeklySubmissions} more solve${weeklyGoal - weeklySubmissions === 1 ? "" : "s"} to reach this week's goal.`}
+            <p className="mt-4 text-sm muted">
+              {dailyGoalMet
+                ? "Goal reached. Anything more is a bonus!"
+                : `${dailyGoal - dailyGoalCompleted} more to hit your goal. Reviews count too.`}
             </p>
-          </div>
-
-          <div className="app-surface rounded-2xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Next milestone
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{nextMilestone} problems</p>
-            <p className="mt-2 text-sm text-zinc-400">
-              {Math.max(0, nextMilestone - solvedCount)} more tracked solve{nextMilestone - solvedCount === 1 ? "" : "s"} to reach your next milestone.
-            </p>
+            <div className="mt-auto pt-4">
+              <Link href="/onboarding" className="text-sm font-medium text-[var(--accent)] hover:underline">
+                Change daily goal
+              </Link>
+            </div>
           </div>
         </section>
+      )}
 
-        <section className="app-surface rounded-2xl p-5">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-            Reminder settings
-          </p>
-          <div className="mt-4 flex flex-wrap gap-3">
-            <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-zinc-200">
-              {preferences?.studyReminderEnabled ? "Reminders on" : "Reminders off"}
-            </span>
-            <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-zinc-200">
-              {preferences?.studyReminderTime ?? "No reminder time set"}
-            </span>
-          </div>
-          <p className="mt-3 text-sm text-zinc-400">
-            This is only stored for now. It becomes useful once scheduled notifications are added.
-          </p>
+      {/* Stats */}
+      {!isNewUser ? (
+        <section aria-label="Your stats" className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <StatCard
+            label="Due for review"
+            value={dueCount}
+            tone={dueCount > 0 ? "due" : "default"}
+            hint={dueCount > 0 ? "Tap to review" : nextUpcoming ? `Next ${relativeDay(nextUpcoming.nextReviewDate, now)}` : "All caught up"}
+            href="/reviews"
+          />
+          <StatCard
+            label="Day streak"
+            value={`${streak.currentStreak} 🔥`}
+            hint={streak.activeToday ? "You practised today" : streak.currentStreak > 0 ? "Practise today to keep it" : "Solve one to start"}
+          />
+          <StatCard label="Problems solved" value={solvedCount} hint={trackSlug ? `${trackSolved} / ${planProblems.length} in your track` : "Total tracked"} href="/analytics" />
+          <StatCard label="This week" value={`${weeklySubmissions}`} hint={`of ${weeklyGoal} goal · last 7 days`} />
         </section>
+      ) : null}
 
-        <section className="app-surface rounded-2xl p-5">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-            Recent activity
-          </p>
-          <div className="mt-4 space-y-3">
-            {submissions.length > 0 ? (
-              submissions.map((submission) => (
-                <div
-                  key={`${submission.problem.leetcodeId}-${submission.submittedAt.toISOString()}`}
-                  className="flex flex-col gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 md:flex-row md:items-center md:justify-between"
-                >
-                  <div>
-                    <p className="font-medium text-white">
-                      {submission.problem.leetcodeId}. {submission.problem.title}
-                    </p>
-                    <p className="text-sm text-zinc-400">
-                      {submission.problem.difficulty} · {submission.status}
-                      {submission.timeSpent ? ` · ${submission.timeSpent} min` : ""}
-                    </p>
-                  </div>
-                  <p className="text-sm text-zinc-500">
-                    {submission.submittedAt.toISOString().slice(0, 10)}
-                  </p>
-                </div>
-              ))
+      {/* Details */}
+      {!isNewUser ? (
+        <section className="grid gap-4 lg:grid-cols-2">
+          <div className="card">
+            <div className="flex items-center justify-between">
+              <h2 className="section-title">Recent activity</h2>
+              <Link href="/analytics" className="text-sm muted hover:text-white">
+                See progress →
+              </Link>
+            </div>
+            {recentSubmissions.length > 0 ? (
+              <ul className="mt-4 divide-y divide-white/[0.06]">
+                {recentSubmissions.map((submission) => (
+                  <li key={`${submission.problem.id}-${submission.submittedAt.toISOString()}`} className="flex items-center justify-between gap-3 py-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-white">
+                        {submission.problem.leetcodeId}. {submission.problem.title}
+                      </p>
+                      <p className="text-xs muted">
+                        {submission.problem.difficulty}
+                        {submission.timeSpent ? ` · ${submission.timeSpent} min` : ""}
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-xs muted">
+                      {relativeDay(submission.submittedAt, now) === "today" ? "Today" : formatShortDate(submission.submittedAt)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             ) : (
-              <p className="text-sm text-zinc-400">
-                No submission history yet. Solve your first problem to start building this log.
-              </p>
+              <p className="mt-4 text-sm muted">Nothing yet.</p>
             )}
           </div>
-        </section>
 
-        <section className="grid gap-4 md:grid-cols-2">
-          <div className="app-surface rounded-2xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Progress by difficulty
-            </p>
-            <div className="mt-4 space-y-3">
-              {(["Easy", "Medium", "Hard"] as const).map((difficulty) => {
-                const count = difficultyCounts[difficulty]
-                const total = solvedCount || 1
-                const percent = Math.round((count / total) * 100)
-
-                return (
-                  <div key={difficulty} className="space-y-1">
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="text-zinc-200">{difficulty}</span>
-                      <span className="text-zinc-400">{count}</span>
+          <div className="card space-y-6">
+            <div>
+              <h2 className="section-title">Solved by difficulty</h2>
+              <div className="mt-4 space-y-3">
+                {(["Easy", "Medium", "Hard"] as const).map((difficulty) => (
+                  <div key={difficulty}>
+                    <div className="mb-1 flex items-center justify-between text-sm">
+                      <span className="text-[var(--text-2)]">{difficulty}</span>
+                      <span className="muted">{difficultyCounts[difficulty]}</span>
                     </div>
-                    <div className="h-2 rounded-full bg-white/5">
-                      <div
-                        className={`h-2 rounded-full ${
-                          difficulty === "Easy"
-                            ? "bg-emerald-400"
-                            : difficulty === "Medium"
-                              ? "bg-amber-400"
-                              : "bg-rose-400"
-                        }`}
-                        style={{ width: `${percent}%` }}
-                      />
-                    </div>
+                    <ProgressBar
+                      value={difficultyCounts[difficulty]}
+                      max={solvedCount || 1}
+                      label={`${difficulty} solved`}
+                      colorClass={difficulty === "Easy" ? "!bg-emerald-400" : difficulty === "Medium" ? "!bg-amber-400" : "!bg-rose-400"}
+                    />
                   </div>
-                )
-              })}
+                ))}
+              </div>
             </div>
-          </div>
 
-          <div className="app-surface rounded-2xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Weak-topic signals
-            </p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              {topWeakTopics.length > 0 ? (
-                topWeakTopics.map(([topic, count]) => (
-                  <span
-                    key={topic}
-                    className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-zinc-200"
-                  >
-                    {topic}
-                    <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-zinc-400">
-                      {count}
+            <div>
+              <h2 className="section-title">Topics slipping right now</h2>
+              <p className="mt-1 text-sm muted">Topics that appear most in your due reviews.</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {topWeakTopics.length > 0 ? (
+                  topWeakTopics.map(([topic, count]) => (
+                    <span key={topic} className="badge badge-due">
+                      {topic} · {count}
                     </span>
-                  </span>
-                ))
-              ) : (
-                <p className="text-sm text-zinc-400">
-                  Solve and review more problems to reveal your weakest topics.
-                </p>
-              )}
+                  ))
+                ) : (
+                  <span className="text-sm muted">None — your memory is in good shape.</span>
+                )}
+              </div>
             </div>
-            <p className="mt-3 text-sm text-zinc-400">
-              These topics appear most often in items that are due for review today.
-            </p>
           </div>
         </section>
+      ) : (
+        <EmptyState
+          icon="📈"
+          title="Your stats will appear here"
+          description="After your first solve you'll see your streak, problems due for review and which topics need more practice."
+        />
+      )}
 
-        <div className="flex flex-wrap gap-3">
-          <Link
-            href="/problems"
-            className="accent-button inline-flex items-center rounded-lg px-5 py-3 text-sm font-bold transition-colors"
-          >
-            Open problem library
-          </Link>
-          <Link
-            href="/reviews"
-            className="inline-flex items-center rounded-lg border border-white/10 bg-white/5 px-5 py-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10"
-          >
-            Open reviews
-          </Link>
-          <Link
-            href="/onboarding"
-            className="inline-flex items-center rounded-lg border border-white/10 bg-white/5 px-5 py-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10"
-          >
-            Edit study goals
-          </Link>
-          <Link
-            href="/session"
-            className="accent-button inline-flex items-center rounded-lg px-5 py-3 text-sm font-bold transition-colors"
-          >
-            Start daily session
-          </Link>
-        </div>
-      </div>
+      <Explainer title="Why do problems come back for review?">
+        <p>
+          AlgoPilot uses <strong className="text-white">spaced repetition</strong>: each time you solve a problem and rate
+          how it felt, it schedules the next review.
+        </p>
+        <ul className="list-disc space-y-1 pl-5">
+          <li>Couldn&apos;t solve it → it comes back tomorrow.</li>
+          <li>Easy → it waits longer (a week, then weeks, then months).</li>
+          <li>Every successful review makes the next gap longer.</li>
+        </ul>
+        <p>Result: you spend minutes a day and still remember patterns months later.</p>
+      </Explainer>
     </main>
   )
 }

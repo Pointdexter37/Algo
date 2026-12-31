@@ -2,10 +2,18 @@
 
 import Link from "next/link"
 import { signIn } from "next-auth/react"
-import { FormEvent, useState } from "react"
+import { FormEvent, Suspense, useState } from "react"
 import { useSearchParams } from "next/navigation"
 
 export default function SigninPage() {
+  return (
+    <Suspense fallback={null}>
+      <SigninForm />
+    </Suspense>
+  )
+}
+
+function SigninForm() {
   const searchParams = useSearchParams()
   const callbackUrl = searchParams.get("callbackUrl") || "/dashboard"
   const [email, setEmail] = useState("")
@@ -35,28 +43,17 @@ export default function SigninPage() {
   }
 
   return (
-    <main className="app-shell min-h-screen px-4 py-10 text-zinc-100 sm:px-6 sm:py-12">
-      <div className="mx-auto grid min-h-[calc(100vh-5rem)] max-w-4xl items-center gap-8 md:grid-cols-[1.1fr_0.9fr]">
-        <section className="space-y-5">
-          <p className="eyebrow">Welcome back</p>
-          <h1 className="text-4xl font-extrabold tracking-tight text-white sm:text-5xl">
-            Keep the patterns you worked for.
-          </h1>
-          <p className="max-w-xl text-sm leading-6 text-zinc-400">
-            Sign in to continue your track, clear today&apos;s review queue, and keep your
-            interview preparation moving.
-          </p>
-          <Link href="/demo" className="text-sm font-semibold text-[#e4ff93] hover:text-white">
-            Prefer to look around first? Try the demo →
-          </Link>
-        </section>
+    <main className="page flex min-h-[calc(100vh-4rem)] items-center justify-center">
+      <div className="w-full max-w-md animate-fade-up">
+        <div className="mb-6 text-center">
+          <p className="eyebrow">AlgoPilot</p>
+          <h1 className="page-title mt-2">Welcome back</h1>
+          <p className="mt-2 text-sm muted">Sign in to see today&apos;s reviews and keep your streak going.</p>
+        </div>
 
-        <form
-          onSubmit={handleSubmit}
-          className="app-surface space-y-4 rounded-2xl p-6"
-        >
-          <div className="grid gap-2">
-            <label htmlFor="signin-email" className="text-sm font-medium text-zinc-200">
+        <form onSubmit={handleSubmit} className="card space-y-5 p-6 sm:p-8">
+          <div className="space-y-1.5">
+            <label htmlFor="signin-email" className="label">
               Email
             </label>
             <input
@@ -65,13 +62,15 @@ export default function SigninPage() {
               type="email"
               autoComplete="email"
               required
+              placeholder="you@example.com"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              className="ui-input"
+              className="input"
+              aria-invalid={errorMessage ? true : undefined}
             />
           </div>
-          <div className="grid gap-2">
-            <label htmlFor="signin-password" className="text-sm font-medium text-zinc-200">
+          <div className="space-y-1.5">
+            <label htmlFor="signin-password" className="label">
               Password
             </label>
             <input
@@ -82,24 +81,32 @@ export default function SigninPage() {
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              className="ui-input"
+              className="input"
+              aria-invalid={errorMessage ? true : undefined}
             />
           </div>
           {errorMessage ? (
-            <p role="alert" className="rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
+            <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
               {errorMessage}
             </p>
           ) : null}
-          <button type="submit" disabled={isSubmitting} className="ui-primary-button w-full">
+          <button type="submit" disabled={isSubmitting} className="btn btn-primary btn-lg w-full">
             {isSubmitting ? "Signing in..." : "Sign in"}
           </button>
-          <p className="text-center text-sm text-zinc-400">
-            New here?{" "}
-            <Link href="/signup" className="text-[#e4ff93] hover:text-white">
-              Create an account
+          <p className="text-center text-sm muted">
+            New to AlgoPilot?{" "}
+            <Link href="/signup" className="font-semibold text-[var(--accent)] hover:underline">
+              Create a free account
             </Link>
           </p>
         </form>
+
+        <p className="mt-6 text-center text-sm muted">
+          Just looking?{" "}
+          <Link href="/demo" className="font-medium text-[var(--text-2)] underline underline-offset-4 hover:text-white">
+            Try the demo
+          </Link>
+        </p>
       </div>
     </main>
   )

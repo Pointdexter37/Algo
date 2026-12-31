@@ -4,13 +4,22 @@ import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import MarkSolvedModal from "@/components/MarkSolvedModal"
+import { DifficultyBadge, EmptyState, Explainer, StatCard, memoryStrength, relativeDay } from "@/components/ui"
 
 function formatDate(date: Date) {
   return new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
-    dateStyle: "medium",
-    timeStyle: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
   }).format(date)
+}
+
+function ratingLabel(rating: number) {
+  if (rating <= 1) return { label: "Couldn't solve", cls: "badge-overdue" }
+  if (rating === 2) return { label: "Hard", cls: "badge-hard" }
+  if (rating === 3) return { label: "Okay", cls: "badge-due" }
+  return { label: "Easy", cls: "badge-done" }
 }
 
 export default async function ProblemDetailPage({
@@ -65,102 +74,138 @@ export default async function ProblemDetailPage({
       ])
     : [null, []]
 
-  const isDue = Boolean(progress && progress.nextReviewDate <= new Date())
+  const now = new Date()
+  const isDue = Boolean(progress && progress.nextReviewDate <= now)
+  const strength = progress ? memoryStrength(progress.repetitions, progress.easeFactor) : null
+  const topics = problem.topicTags
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean)
 
   return (
-    <main className="app-shell min-h-screen px-6 py-12 text-zinc-100 sm:px-8">
-      <div className="mx-auto max-w-5xl space-y-8">
-        <Link href="/problems" className="inline-flex items-center gap-2 text-sm text-zinc-400 transition-colors hover:text-[#e4ff93]">
-          ← Back to problem library
-        </Link>
+    <main className="page page-narrow space-y-8">
+      <Link href="/problems" className="inline-flex items-center gap-1.5 text-sm muted hover:text-white">
+        ← Back to problems
+      </Link>
 
-        <section className="app-surface rounded-3xl p-6 md:p-8">
-          <div className="flex flex-col gap-6 md:flex-row md:items-start md:justify-between">
-            <div className="space-y-4">
-              <p className="eyebrow">Problem detail</p>
-              <h1 className="text-4xl font-extrabold tracking-tight text-white">
-                {problem.leetcodeId}. {problem.title}
-              </h1>
-              <div className="flex flex-wrap gap-2">
-                <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-sm text-zinc-300">
-                  {problem.difficulty}
-                </span>
-                {problem.topicTags.split(", ").filter(Boolean).map((topic) => (
-                  <span key={topic} className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-sm text-zinc-400">
-                    {topic}
-                  </span>
-                ))}
-                {problem.isPremium ? (
-                  <span className="rounded-full border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-sm text-amber-300">
-                    Premium
-                  </span>
-                ) : null}
-              </div>
-              <p className="max-w-2xl text-sm leading-6 text-zinc-400">
-                Use this page to open the original problem, record a review, and keep the reasoning
-                you want to remember for the next attempt.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Link href={problem.url} target="_blank" rel="noopener noreferrer" className="ui-primary-button bg-white text-zinc-950 hover:bg-zinc-200">
-                Open on LeetCode
-              </Link>
-              {session?.user?.id ? (
-                <MarkSolvedModal problemId={problem.id} isSolved={Boolean(progress)} isDue={isDue} />
-              ) : (
-                <Link href="/signin" className="ui-primary-button">
-                  Sign in to track
-                </Link>
-              )}
-            </div>
+      <section className="card card-accent p-6 sm:p-8">
+        <div className="flex flex-wrap items-center gap-2">
+          <DifficultyBadge difficulty={problem.difficulty} />
+          {problem.isPremium ? <span className="badge badge-medium">LeetCode Premium</span> : null}
+          {progress ? (
+            isDue ? (
+              <span className="badge badge-due">Due for review</span>
+            ) : (
+              <span className="badge badge-done">Review {relativeDay(progress.nextReviewDate, now)}</span>
+            )
+          ) : (
+            <span className="badge">Not started</span>
+          )}
+          {strength ? <span className={`badge ${strength.cls}`}>Memory: {strength.label}</span> : null}
+        </div>
+
+        <h1 className="page-title mt-3">
+          {problem.leetcodeId}. {problem.title}
+        </h1>
+
+        {topics.length > 0 ? (
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {topics.map((topic) => (
+              <span key={topic} className="badge">
+                {topic}
+              </span>
+            ))}
           </div>
-        </section>
-
-        {progress ? (
-          <section className="grid gap-4 md:grid-cols-4">
-            <div className="app-surface rounded-2xl p-5">
-              <p className="eyebrow">Next review</p>
-              <p className="mt-3 text-lg font-bold text-white">{formatDate(progress.nextReviewDate)}</p>
-            </div>
-            <div className="app-surface rounded-2xl p-5">
-              <p className="eyebrow">Interval</p>
-              <p className="mt-3 text-3xl font-bold text-white">{progress.interval}d</p>
-            </div>
-            <div className="app-surface rounded-2xl p-5">
-              <p className="eyebrow">Reviews</p>
-              <p className="mt-3 text-3xl font-bold text-white">{progress.repetitions}</p>
-            </div>
-            <div className="app-surface rounded-2xl p-5">
-              <p className="eyebrow">Ease factor</p>
-              <p className="mt-3 text-3xl font-bold text-white">{progress.easeFactor.toFixed(2)}</p>
-            </div>
-          </section>
         ) : null}
 
-        <section className="app-surface rounded-2xl p-5">
-          <p className="eyebrow">Review history</p>
-          <div className="mt-4 space-y-3">
-            {attempts.length > 0 ? attempts.map((attempt) => (
-              <article key={`${attempt.reviewedAt.toISOString()}-${attempt.rating}`} className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-medium text-white">
-                    {attempt.outcome} · rating {attempt.rating}/5
-                  </p>
-                  <p className="text-xs text-zinc-500">{formatDate(attempt.reviewedAt)}</p>
-                </div>
-                <p className="mt-2 text-sm text-zinc-400">
-                  {attempt.timeSpent ?? "—"} min · confidence {attempt.confidenceBefore ?? "—"} → {attempt.confidenceAfter ?? "—"} · {attempt.hintsUsed} hint{attempt.hintsUsed === 1 ? "" : "s"}
-                </p>
-                {attempt.notes ? <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-zinc-300">{attempt.notes}</p> : null}
-              </article>
-            )) : (
-              <p className="text-sm text-zinc-400">
-                No review history yet. Record your first attempt after solving this problem.
-              </p>
-            )}
-          </div>
+        <p className="mt-4 text-sm muted">
+          Solve this problem on LeetCode, then come back and log how it felt. AlgoPilot will remind you to revisit it
+          right before you&apos;d forget.
+        </p>
+
+        <div className="mt-6 flex flex-wrap items-center gap-3">
+          <a href={problem.url} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">
+            Open on LeetCode ↗
+          </a>
+          {session?.user?.id ? (
+            <MarkSolvedModal problemId={problem.id} isSolved={Boolean(progress)} isDue={isDue} />
+          ) : (
+            <Link href="/signin" className="btn btn-primary">
+              Sign in to track
+            </Link>
+          )}
+        </div>
+      </section>
+
+      {progress ? (
+        <section className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+          <StatCard
+            label="Next review"
+            value={isDue ? "Now" : relativeDay(progress.nextReviewDate, now)}
+            tone={isDue ? "due" : "default"}
+            hint={formatDate(progress.nextReviewDate)}
+          />
+          <StatCard
+            label="Memory strength"
+            value={strength?.label ?? "New"}
+            tone={strength?.label === "Strong" ? "done" : strength?.label === "Shaky" ? "overdue" : "default"}
+            hint={`Current gap: ${progress.interval} day${progress.interval === 1 ? "" : "s"}`}
+          />
+          <StatCard
+            label="Times reviewed"
+            value={progress.repetitions}
+            hint={progress.repetitions === 0 ? "First review coming up" : "Successful recalls in a row"}
+          />
         </section>
-      </div>
+      ) : null}
+
+      <section className="card space-y-4">
+        <div>
+          <h2 className="section-title">Your past attempts</h2>
+          <p className="mt-0.5 text-sm muted">Notes and ratings from previous solves stay here for quick reference.</p>
+        </div>
+
+        {attempts.length > 0 ? (
+          <div className="space-y-3">
+            {attempts.map((attempt) => {
+              const badge = ratingLabel(attempt.rating)
+              return (
+                <article key={`${attempt.reviewedAt.toISOString()}-${attempt.rating}`} className="card-inset space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`badge ${badge.cls}`}>{badge.label}</span>
+                      {attempt.timeSpent ? <span className="text-xs muted">{attempt.timeSpent} min</span> : null}
+                      {attempt.hintsUsed > 0 ? (
+                        <span className="text-xs muted">
+                          · {attempt.hintsUsed} hint{attempt.hintsUsed === 1 ? "" : "s"}
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="text-xs muted">{formatDate(attempt.reviewedAt)}</span>
+                  </div>
+                  {attempt.notes ? (
+                    <p className="whitespace-pre-wrap text-sm leading-6 text-[var(--text-2)]">{attempt.notes}</p>
+                  ) : null}
+                </article>
+              )
+            })}
+          </div>
+        ) : (
+          <EmptyState
+            icon="📝"
+            title="No attempts logged yet"
+            description="Open the problem on LeetCode, try solving it, and click 'I solved it' to record your first attempt and any notes you want to remember."
+          />
+        )}
+      </section>
+
+      <Explainer title="What does memory strength mean?">
+        <p>
+          Each time you review a problem without struggling, its memory strength rises from{" "}
+          <strong className="text-white">Shaky</strong> to <strong className="text-white">Getting there</strong> to{" "}
+          <strong className="text-white">Strong</strong>, and AlgoPilot waits longer before showing it again.
+        </p>
+      </Explainer>
     </main>
   )
 }

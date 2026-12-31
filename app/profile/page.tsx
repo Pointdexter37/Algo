@@ -3,11 +3,13 @@ import { redirect } from "next/navigation"
 import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import SignOutButton from "@/components/SignOutButton"
+import { PageHeader, StatCard } from "@/components/ui"
+
+export const metadata = { title: "Profile" }
 
 function getDateKey(date: Date) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-  }).format(date)
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(date)
 }
 
 function shiftDateKey(dateKey: string, days: number) {
@@ -18,9 +20,7 @@ function shiftDateKey(dateKey: string, days: number) {
 
 function getCurrentStreak(submittedAtList: Date[]) {
   const uniqueDays = new Set(submittedAtList.map(getDateKey))
-  if (uniqueDays.size === 0) {
-    return { currentStreak: 0, lastActiveDate: null }
-  }
+  if (uniqueDays.size === 0) return { currentStreak: 0, lastActiveDate: null }
 
   const sortedDays = Array.from(uniqueDays).sort().reverse()
   let currentStreak = 0
@@ -31,27 +31,21 @@ function getCurrentStreak(submittedAtList: Date[]) {
     cursor = shiftDateKey(cursor, 1)
   }
 
-  return {
-    currentStreak,
-    lastActiveDate: sortedDays[0],
-  }
+  return { currentStreak, lastActiveDate: sortedDays[0] }
 }
 
 export default async function ProfilePage() {
   const session = await getServerSession(authOptions)
 
   if (!session?.user?.id) {
-    redirect("/api/auth/signin?callbackUrl=/profile")
+    redirect("/signin?callbackUrl=/profile")
   }
 
   const userId = session.user.id
 
   const [preferences, progress, submissions] = await Promise.all([
     prisma.userPreference.findUnique({ where: { userId } }),
-    prisma.userProgress.findMany({
-      where: { userId },
-      select: { nextReviewDate: true },
-    }),
+    prisma.userProgress.findMany({ where: { userId }, select: { nextReviewDate: true } }),
     prisma.submission.findMany({
       where: { userId },
       select: { submittedAt: true },
@@ -63,98 +57,68 @@ export default async function ProfilePage() {
   const dueCount = progress.filter((item) => item.nextReviewDate <= now).length
   const solvedCount = progress.length
   const streak = getCurrentStreak(submissions.map((item) => item.submittedAt))
+  const initials = (session.user.name ?? session.user.email ?? "U").slice(0, 2).toUpperCase()
 
   return (
-    <main className="app-shell min-h-screen px-4 py-10 text-zinc-100 sm:px-6 sm:py-12">
-      <div className="mx-auto max-w-5xl space-y-8">
-        <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-6 md:p-8">
-          <p className="eyebrow">Profile</p>
-          <div className="mt-4 flex flex-col gap-6 md:flex-row md:items-start md:justify-between">
-            <div className="space-y-3">
-              <h1 className="text-4xl font-extrabold tracking-tight text-white">
-                {session.user.name ?? "Your account"}
-              </h1>
-              <p className="text-sm text-zinc-400">{session.user.email ?? "No email set"}</p>
-              <div className="flex flex-wrap gap-2 pt-2">
-                <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                  User ID: {userId}
-                </span>
-                <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                  Streak: {streak.currentStreak} days
-                </span>
-              </div>
+    <main className="page page-narrow space-y-8">
+      <PageHeader
+        eyebrow="Account"
+        title="Profile & settings"
+        description="Manage your study plan, daily goal, and account details."
+        actions={<SignOutButton />}
+      />
+
+      <section className="card flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-4">
+          <div className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-[var(--accent)] text-lg font-black text-[var(--accent-ink)]">
+            {initials}
+          </div>
+          <div className="min-w-0">
+            <h2 className="truncate text-xl font-bold text-white">{session.user.name ?? "Your account"}</h2>
+            <p className="truncate text-sm muted">{session.user.email ?? "No email set"}</p>
+          </div>
+        </div>
+        <span className="badge badge-accent w-fit">🔥 {streak.currentStreak}-day streak</span>
+      </section>
+
+      <section className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+        <StatCard label="Problems solved" value={solvedCount} hint="Total tracked" href="/analytics" />
+        <StatCard
+          label="Due for review"
+          value={dueCount}
+          tone={dueCount > 0 ? "due" : "default"}
+          hint={dueCount > 0 ? "Ready now" : "All caught up"}
+          href="/reviews"
+        />
+        <StatCard label="Last active" value={streak.lastActiveDate ?? "—"} hint="Latest logged solve" />
+      </section>
+
+      <section className="card space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="section-title">Study plan</h2>
+            <p className="mt-0.5 text-sm muted">These settings shape your Today view and daily session.</p>
+          </div>
+          <Link href="/onboarding" className="btn btn-secondary btn-sm">
+            Edit settings
+          </Link>
+        </div>
+
+        <dl className="grid gap-3 sm:grid-cols-2">
+          {[
+            ["Study track", preferences?.targetRoadmap ?? "Not set"],
+            ["Daily goal", `${preferences?.dailyGoal ?? 3} problems / day`],
+            ["Preferred difficulty", preferences?.preferredDifficulty ?? "Any"],
+            ["Interview date", preferences?.targetInterviewDate?.toISOString().slice(0, 10) ?? "Not set"],
+            ["Daily reminder", preferences?.studyReminderEnabled ? `On · ${preferences.studyReminderTime ?? "20:00"}` : "Off"],
+          ].map(([label, value]) => (
+            <div key={label} className="card-inset">
+              <dt className="text-xs muted">{label}</dt>
+              <dd className="mt-1 font-medium text-white">{value}</dd>
             </div>
-
-            <div className="grid h-24 w-24 place-items-center rounded-3xl bg-[#d7ff4f] text-3xl font-black text-[#111408] shadow-[0_0_35px_rgba(215,255,79,0.16)]">
-              {(session.user.name ?? session.user.email ?? "U").slice(0, 2).toUpperCase()}
-            </div>
-          </div>
-        </section>
-
-        <section className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Solved
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{solvedCount}</p>
-            <p className="mt-2 text-sm text-zinc-400">Problems tracked in your progress history.</p>
-          </div>
-
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Due now
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">{dueCount}</p>
-            <p className="mt-2 text-sm text-zinc-400">Problems ready for another review.</p>
-          </div>
-
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Last active
-            </p>
-            <p className="mt-3 text-3xl font-bold text-white">
-              {streak.lastActiveDate ?? "No activity yet"}
-            </p>
-            <p className="mt-2 text-sm text-zinc-400">Based on your latest submission.</p>
-          </div>
-        </section>
-
-        <section className="grid gap-4 md:grid-cols-2">
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Study preferences
-            </p>
-            <div className="mt-4 space-y-2 text-sm text-zinc-300">
-              <p>Roadmap: {preferences?.targetRoadmap ?? "Not set"}</p>
-              <p>Daily goal: {preferences?.dailyGoal ?? 3}</p>
-              <p>Preferred difficulty: {preferences?.preferredDifficulty ?? "Any"}</p>
-              <p>Reminder: {preferences?.studyReminderEnabled ? "On" : "Off"}</p>
-              <p>Reminder time: {preferences?.studyReminderTime ?? "Not set"}</p>
-              <p>Target date: {preferences?.targetInterviewDate?.toISOString().slice(0, 10) ?? "Not set"}</p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Quick links
-            </p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              <Link
-                href="/dashboard"
-                className="ui-primary-button"
-              >
-                Open dashboard
-              </Link>
-              <Link
-                href="/problems"
-                className="inline-flex items-center rounded-lg border border-white/10 bg-white/5 px-5 py-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10"
-              >
-                Open problem library
-              </Link>
-            </div>
-          </div>
-        </section>
-      </div>
+          ))}
+        </dl>
+      </section>
     </main>
   )
 }

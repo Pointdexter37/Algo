@@ -5,6 +5,7 @@ import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
 import Providers from "@/components/Providers"
 import AppHeader from "@/components/AppHeader"
+import { prisma } from "@/lib/prisma"
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -43,6 +44,11 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   const session = await getServerSession(authOptions)
+  const dueCount = session?.user?.id
+    ? await prisma.userProgress
+        .count({ where: { userId: session.user.id, nextReviewDate: { lte: new Date() } } })
+        .catch(() => 0)
+    : 0
 
   return (
     <html
@@ -51,7 +57,7 @@ export default async function RootLayout({
     >
       <body className="min-h-full">
         <Providers session={session}>
-          <AppHeader session={session} />
+          <AppHeader session={session} dueCount={dueCount} />
           {children}
         </Providers>
       </body>

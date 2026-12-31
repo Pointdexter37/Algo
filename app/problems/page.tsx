@@ -4,6 +4,9 @@ import MarkSolvedModal from "@/components/MarkSolvedModal"
 import { getServerSession } from "next-auth/next"
 import { authOptions } from "@/lib/auth"
 import { CURATED_TRACKS } from "@/lib/studyTracks"
+import { DifficultyBadge, EmptyState, PageHeader, relativeDay } from "@/components/ui"
+
+export const metadata = { title: "Problems" }
 
 function getDifficultyRank(difficulty: string) {
   if (difficulty === "Easy") return 0
@@ -34,71 +37,13 @@ function buildProblemsQuery(params: {
   return query ? `/problems?${query}` : "/problems"
 }
 
-function getTopTopics(items: { topicTags: string }[], limit = 3) {
-  const counts = new Map<string, number>()
-
-  for (const item of items) {
-    // Keep the topic math intentionally simple: we split the stored tags and count
-    // how often each one appears in the user's current review/learning queue.
-    for (const tag of item.topicTags.split(", ").filter(Boolean)) {
-      counts.set(tag, (counts.get(tag) ?? 0) + 1)
-    }
-  }
-
-  return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, limit)
-}
-
 function getProblemTopicScore(
   problem: { topicTags: string; difficulty: string },
   topicWeakness = new Map<string, number>(),
 ) {
   const baseWeight = getDifficultyRank(problem.difficulty) + 1
   const tags = problem.topicTags.split(", ").filter(Boolean)
-
-  // Problems tied to weak topics get a larger score, and harder problems get a small bump.
   return tags.reduce((score, tag) => score + (topicWeakness.get(tag) ?? 0) + baseWeight, 0)
-}
-
-function getTopScoredTopics(scores: Map<string, number>, limit = 3) {
-  return Array.from(scores.entries())
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, limit)
-}
-
-function getDateKey(date: Date) {
-  // Use the user's calendar day, not the server's raw timestamp.
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-  }).format(date)
-}
-
-function shiftDateKey(dateKey: string, days: number) {
-  const date = new Date(`${dateKey}T00:00:00.000Z`)
-  date.setUTCDate(date.getUTCDate() - days)
-  return date.toISOString().slice(0, 10)
-}
-
-function getCurrentStreak(submittedAtList: Date[]) {
-  const uniqueDays = new Set(submittedAtList.map(getDateKey))
-  if (uniqueDays.size === 0) {
-    return { currentStreak: 0, lastActiveDate: null }
-  }
-
-  const sortedDays = Array.from(uniqueDays).sort().reverse()
-  let currentStreak = 0
-  let cursor = sortedDays[0]
-
-  while (uniqueDays.has(cursor)) {
-    currentStreak += 1
-    cursor = shiftDateKey(cursor, 1)
-  }
-
-  return {
-    currentStreak,
-    lastActiveDate: sortedDays[0],
-  }
 }
 
 function getTopicWeaknessScores(
@@ -111,13 +56,10 @@ function getTopicWeaknessScores(
   for (const problem of problems) {
     const isDue = dueProblemIds.has(problem.id)
     const isSolved = solvedProblemIds.has(problem.id)
-
-    // Due problems matter most. Unsolved problems still count, but with a lower weight.
     const weight = isDue ? 4 : isSolved ? 0 : 1
     if (weight === 0) continue
 
     const difficultyWeight = getDifficultyRank(problem.difficulty) + 1
-
     for (const tag of problem.topicTags.split(", ").filter(Boolean)) {
       scores.set(tag, (scores.get(tag) ?? 0) + weight + difficultyWeight)
     }
@@ -142,7 +84,6 @@ export default async function ProblemsPage({
   const session = await getServerSession(authOptions)
   const userId = session?.user?.id
   const params = (await searchParams) ?? {}
-  // Read simple query params so the library can be searched without client state.
   const rawQuery = typeof params.q === "string" ? params.q : ""
   const rawDifficulty = typeof params.difficulty === "string" ? params.difficulty : ""
   const rawTrack = typeof params.track === "string" ? params.track : ""
@@ -155,15 +96,11 @@ export default async function ProblemsPage({
   const currentPage = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
   const normalizedQuery = rawQuery.trim().toLowerCase()
   const selectedDifficulty =
-    rawDifficulty === "Easy" || rawDifficulty === "Medium" || rawDifficulty === "Hard"
-      ? rawDifficulty
-      : ""
-  const selectedTrack =
-    CURATED_TRACKS.find((track) => track.slug === rawTrack)?.slug ?? ""
+    rawDifficulty === "Easy" || rawDifficulty === "Medium" || rawDifficulty === "Hard" ? rawDifficulty : ""
+  const selectedTrack = CURATED_TRACKS.find((track) => track.slug === rawTrack)?.slug ?? ""
   const selectedStatus =
-    rawStatus === "all" || rawStatus === "unsolved" || rawStatus === "solved" || rawStatus === "due"
-      ? rawStatus
-      : "all"
+    rawStatus === "all" || rawStatus === "unsolved" || rawStatus === "solved" || rawStatus === "due" ? rawStatus : "all"
+  const defaultSort = userId ? "recommended" : "leetcode-asc"
   const selectedSort =
     rawSort === "recommended" ||
     rawSort === "leetcode-asc" ||
@@ -172,16 +109,11 @@ export default async function ProblemsPage({
     rawSort === "difficulty-desc" ||
     rawSort === "title-asc"
       ? rawSort
-      : userId
-        ? "recommended"
-        : "leetcode-asc"
+      : defaultSort
 
-  // Fetch problems from the database
   const problems = await prisma.problem.findMany({
-    orderBy: {
-      leetcodeId: 'asc'
-    },
-    take: 250
+    orderBy: { leetcodeId: "asc" },
+    take: 250,
   })
 
   const roadmapPositionByProblemId = new Map<string, number>()
@@ -219,37 +151,26 @@ export default async function ProblemsPage({
       }) ?? []
   }
 
-  // Fetch solved problem IDs for the current user
+  const now = new Date()
   const solvedProblemIds = new Set<string>()
   const dueProblemIds = new Set<string>()
+  const nextReviewByProblemId = new Map<string, Date>()
   let solvedCount = 0
-  let dueCount = 0
-  let studyStreak = 0
-  let lastActiveDate: string | null = null
+
   if (userId) {
     const progress = await prisma.userProgress.findMany({
       where: { userId },
-      select: { problemId: true, nextReviewDate: true }
-    })
-    const submissions = await prisma.submission.findMany({
-      where: { userId },
-      select: { submittedAt: true },
-      orderBy: { submittedAt: "desc" },
+      select: { problemId: true, nextReviewDate: true },
     })
 
-    const now = new Date()
-    progress.forEach(p => {
+    progress.forEach((p) => {
       solvedProblemIds.add(p.problemId)
-      if (p.nextReviewDate && p.nextReviewDate <= now) {
-        dueProblemIds.add(p.problemId)
+      if (p.nextReviewDate) {
+        nextReviewByProblemId.set(p.problemId, p.nextReviewDate)
+        if (p.nextReviewDate <= now) dueProblemIds.add(p.problemId)
       }
     })
     solvedCount = solvedProblemIds.size
-    dueCount = dueProblemIds.size
-
-    const streak = getCurrentStreak(submissions.map((submission) => submission.submittedAt))
-    studyStreak = streak.currentStreak
-    lastActiveDate = streak.lastActiveDate
   }
 
   const activeProblems = userId
@@ -259,64 +180,8 @@ export default async function ProblemsPage({
     ? getTopicWeaknessScores(activeProblems, dueProblemIds, solvedProblemIds)
     : new Map<string, number>()
 
-  const recommendation = (() => {
-    if (userId) {
-      const dueProblems = visibleProblems
-        .filter((problem) => dueProblemIds.has(problem.id))
-        .sort((a, b) => {
-          const leftPosition = roadmapPositionByProblemId.get(a.id) ?? Number.MAX_SAFE_INTEGER
-          const rightPosition = roadmapPositionByProblemId.get(b.id) ?? Number.MAX_SAFE_INTEGER
-          return leftPosition - rightPosition || a.leetcodeId - b.leetcodeId
-        })
-
-      if (dueProblems.length > 0) {
-        return {
-          problem: dueProblems[0],
-          title: "Review due now",
-          description: "This problem is ready for another pass based on your spaced-repetition schedule.",
-        }
-      }
-
-      const nextProblems = visibleProblems
-        .filter((problem) => !solvedProblemIds.has(problem.id))
-        .sort((a, b) => {
-          const leftPosition = roadmapPositionByProblemId.get(a.id) ?? Number.MAX_SAFE_INTEGER
-          const rightPosition = roadmapPositionByProblemId.get(b.id) ?? Number.MAX_SAFE_INTEGER
-          if (leftPosition !== rightPosition) return leftPosition - rightPosition
-          const difficultyDiff = getDifficultyRank(a.difficulty) - getDifficultyRank(b.difficulty)
-          if (difficultyDiff !== 0) return difficultyDiff
-          return a.leetcodeId - b.leetcodeId
-        })
-
-      if (nextProblems.length > 0) {
-        return {
-          problem: nextProblems[0],
-          title: "Recommended next",
-          description: selectedTrack
-            ? "You have no reviews due right now, so this is the next unsolved problem in your selected roadmap sequence."
-            : "You have no reviews due right now, so this is the next unsolved problem in the practice library.",
-        }
-      }
-
-      return {
-        problem: null,
-        title: "You are caught up",
-        description: "Every tracked problem is either solved or not yet due for review.",
-      }
-    }
-
-      return {
-        problem: visibleProblems[0] ?? null,
-        title: "Sign in for recommendations",
-        description: "Create an account to get a personalized next-problem recommendation and due-review tracking.",
-      }
-  })()
-
-  const topTopics = userId ? getTopScoredTopics(topicWeakness) : getTopTopics(visibleProblems)
   const availableTopics = Array.from(
-    new Set(
-      visibleProblems.flatMap((problem) => problem.topicTags.split(", ").filter(Boolean)),
-    ),
+    new Set(visibleProblems.flatMap((problem) => problem.topicTags.split(", ").filter(Boolean))),
   ).sort((a, b) => a.localeCompare(b))
   const selectedTopic = availableTopics.find((topic) => topic === rawTopic) ?? ""
 
@@ -328,12 +193,10 @@ export default async function ProblemsPage({
         problem.topicTags.toLowerCase().includes(normalizedQuery) ||
         problem.leetcodeId.toString().includes(normalizedQuery)
 
-      const matchesDifficulty =
-        selectedDifficulty.length === 0 || problem.difficulty === selectedDifficulty
+      const matchesDifficulty = selectedDifficulty.length === 0 || problem.difficulty === selectedDifficulty
 
       const matchesTopic =
-        selectedTopic.length === 0 ||
-        problem.topicTags.split(", ").some((tag) => tag === selectedTopic)
+        selectedTopic.length === 0 || problem.topicTags.split(", ").some((tag) => tag === selectedTopic)
 
       const matchesStatus =
         selectedStatus === "all" ||
@@ -363,461 +226,307 @@ export default async function ProblemsPage({
         return a.leetcodeId - b.leetcodeId
       }
 
-      if (selectedSort === "leetcode-desc") {
-        return b.leetcodeId - a.leetcodeId
-      }
-
+      if (selectedSort === "leetcode-desc") return b.leetcodeId - a.leetcodeId
       if (selectedSort === "difficulty-asc") {
-        const difficultyDiff = getDifficultyRank(a.difficulty) - getDifficultyRank(b.difficulty)
-        return difficultyDiff !== 0 ? difficultyDiff : a.leetcodeId - b.leetcodeId
+        return getDifficultyRank(a.difficulty) - getDifficultyRank(b.difficulty) || a.leetcodeId - b.leetcodeId
       }
-
       if (selectedSort === "difficulty-desc") {
-        const difficultyDiff = getDifficultyRank(b.difficulty) - getDifficultyRank(a.difficulty)
-        return difficultyDiff !== 0 ? difficultyDiff : a.leetcodeId - b.leetcodeId
+        return getDifficultyRank(b.difficulty) - getDifficultyRank(a.difficulty) || a.leetcodeId - b.leetcodeId
       }
-
       if (selectedSort === "title-asc") {
         return a.title.localeCompare(b.title) || a.leetcodeId - b.leetcodeId
       }
-
       return a.leetcodeId - b.leetcodeId
     })
 
   const totalPages = Math.max(1, Math.ceil(sortedProblems.length / pageSize))
   const safePage = Math.min(currentPage, totalPages)
   const filteredProblems = sortedProblems.slice((safePage - 1) * pageSize, safePage * pageSize)
+  const hasFilters = Boolean(
+    rawQuery || selectedDifficulty || selectedTrack || selectedStatus !== "all" || selectedTopic || selectedSort !== defaultSort,
+  )
+  const selectedTrackTitle = CURATED_TRACKS.find((track) => track.slug === selectedTrack)?.title
 
   return (
-    <div className="app-shell min-h-screen p-4 font-sans text-zinc-300 sm:p-8">
-      <div className="max-w-5xl mx-auto space-y-8">
-        
-        {/* Header Section */}
-        <header className="space-y-4">
-          <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight text-white">
-            Problem <span className="text-[#d7ff4f]">Library</span>
-          </h1>
-          <p className="text-lg text-zinc-400 max-w-2xl leading-relaxed">
-            Master these coding challenges to ace your next technical interview. Handpicked problems with personalized spaced repetition.
-          </p>
-        </header>
-
-        <form
-          className="app-surface sticky top-4 z-20 grid gap-3 rounded-2xl p-4 backdrop-blur-xl md:grid-cols-2 xl:grid-cols-[minmax(0,1.5fr)_repeat(4,minmax(0,0.8fr))_auto_auto] xl:items-end"
-          method="get"
-        >
-          <div className="flex-1 space-y-2">
-            <label htmlFor="q" className="text-sm font-medium text-zinc-200">
-              Search problems
-            </label>
-            <input
-              id="q"
-              name="q"
-              defaultValue={rawQuery}
-              placeholder="Title, topic, or LeetCode number"
-              className="ui-input placeholder:text-zinc-500"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label htmlFor="difficulty" className="text-sm font-medium text-zinc-200">
-              Difficulty
-            </label>
-            <select
-              id="difficulty"
-              name="difficulty"
-              defaultValue={selectedDifficulty}
-              className="ui-input"
-            >
-              <option value="">All</option>
-              <option value="Easy">Easy</option>
-              <option value="Medium">Medium</option>
-              <option value="Hard">Hard</option>
-            </select>
-          </div>
-
-          <div className="space-y-2">
-            <label htmlFor="track" className="text-sm font-medium text-zinc-200">
-              Track
-            </label>
-            <select
-              id="track"
-              name="track"
-              defaultValue={selectedTrack}
-              className="ui-input"
-            >
-              <option value="">All tracks</option>
-              {CURATED_TRACKS.map((track) => (
-                <option key={track.slug} value={track.slug}>
-                  {track.title}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-2">
-            <label htmlFor="status" className="text-sm font-medium text-zinc-200">
-              Status
-            </label>
-            <select
-              id="status"
-              name="status"
-              defaultValue={selectedStatus}
-              className="ui-input"
-            >
-              <option value="all">All statuses</option>
-              <option value="unsolved">Unsolved</option>
-              <option value="solved">Solved</option>
-              <option value="due">Due for review</option>
-            </select>
-          </div>
-
-          <div className="space-y-2">
-            <label htmlFor="sort" className="text-sm font-medium text-zinc-200">
-              Sort
-            </label>
-            <select
-              id="sort"
-              name="sort"
-              defaultValue={selectedSort}
-              className="ui-input"
-            >
-              <option value="recommended">Recommended</option>
-              <option value="leetcode-asc">LeetCode # ascending</option>
-              <option value="leetcode-desc">LeetCode # descending</option>
-              <option value="difficulty-asc">Difficulty: Easy to Hard</option>
-              <option value="difficulty-desc">Difficulty: Hard to Easy</option>
-              <option value="title-asc">Title: A to Z</option>
-            </select>
-          </div>
-
-          <button
-            type="submit"
-            className="ui-primary-button"
-          >
-            Filter
-          </button>
-
-          <Link
-            href="/problems"
-            className="ui-muted-button"
-          >
-            Clear
-          </Link>
-        </form>
-
-        <div className="flex flex-wrap gap-2">
-          <Link
-            href="/problems"
-            className={`inline-flex items-center rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
-              selectedTrack === ""
-                ? "border-[#d7ff4f]/35 bg-[#d7ff4f]/10 text-[#e4ff93]"
-                : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
-            }`}
-          >
-            All tracks
-          </Link>
-          {CURATED_TRACKS.map((track) => (
-            <Link
-              key={track.slug}
-              href={buildProblemsQuery({
-                track: track.slug,
-                q: rawQuery || undefined,
-                difficulty: selectedDifficulty || undefined,
-                status: selectedStatus !== "all" ? selectedStatus : undefined,
-                sort: selectedSort !== (userId ? "recommended" : "leetcode-asc") ? selectedSort : undefined,
-                topic: selectedTopic || undefined,
-              })}
-              className={`inline-flex items-center rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
-                selectedTrack === track.slug
-                  ? "border-[#d7ff4f]/35 bg-[#d7ff4f]/10 text-[#e4ff93]"
-                  : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
-              }`}
-            >
-              {track.title}
+    <main className="page space-y-6">
+      <PageHeader
+        eyebrow="Library"
+        title="Problems"
+        description="Pick a problem, solve it on LeetCode, then click “I solved it” so AlgoPilot reminds you before you forget."
+        actions={
+          userId ? (
+            <Link href="/session" className="btn btn-primary">
+              Start today&apos;s session →
             </Link>
-          ))}
+          ) : (
+            <Link href="/signup" className="btn btn-primary">
+              Sign up to track progress
+            </Link>
+          )
+        }
+      />
+
+      {userId && solvedCount === 0 ? (
+        <div className="card card-accent text-sm text-[var(--text-2)]">
+          <strong className="text-white">New here?</strong> Pick any problem below, click{" "}
+          <strong className="text-white">LeetCode ↗</strong> to solve it, then come back and click{" "}
+          <strong className="text-white">I solved it</strong>. We&apos;ll schedule your review automatically.
+        </div>
+      ) : null}
+
+      {!userId ? (
+        <div className="card card-accent flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-[var(--text-2)]">
+            You can browse the full library without an account. Sign in to save solved problems and schedule reviews.
+          </p>
+          <Link href="/signin?callbackUrl=/problems" className="btn btn-secondary btn-sm shrink-0">
+            Sign in
+          </Link>
+        </div>
+      ) : null}
+
+      {/* Track quick switcher */}
+      <div className="flex flex-wrap gap-2" aria-label="Study tracks">
+        <Link
+          href={buildProblemsQuery({
+            q: rawQuery || undefined,
+            difficulty: selectedDifficulty || undefined,
+            status: selectedStatus !== "all" ? selectedStatus : undefined,
+            sort: selectedSort !== defaultSort ? selectedSort : undefined,
+            topic: selectedTopic || undefined,
+          })}
+          className={`btn btn-sm ${selectedTrack === "" ? "btn-primary" : "btn-secondary"}`}
+        >
+          All tracks
+        </Link>
+        {CURATED_TRACKS.map((track) => (
+          <Link
+            key={track.slug}
+            href={buildProblemsQuery({
+              track: track.slug,
+              q: rawQuery || undefined,
+              difficulty: selectedDifficulty || undefined,
+              status: selectedStatus !== "all" ? selectedStatus : undefined,
+              sort: selectedSort !== defaultSort ? selectedSort : undefined,
+              topic: selectedTopic || undefined,
+            })}
+            className={`btn btn-sm ${selectedTrack === track.slug ? "btn-primary" : "btn-secondary"}`}
+          >
+            {track.title}
+          </Link>
+        ))}
+      </div>
+
+      {/* Filter toolbar */}
+      <form
+        method="get"
+        className="card grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,0.8fr))_auto] lg:items-end"
+      >
+        {selectedTrack ? <input type="hidden" name="track" value={selectedTrack} /> : null}
+        {selectedTopic ? <input type="hidden" name="topic" value={selectedTopic} /> : null}
+
+        <div>
+          <label htmlFor="q" className="label">
+            Search
+          </label>
+          <input
+            id="q"
+            name="q"
+            defaultValue={rawQuery}
+            placeholder="Title, topic, or #number"
+            className="input"
+          />
         </div>
 
-        <p className="text-sm text-zinc-400">
-          Showing {filteredProblems.length ? (safePage - 1) * pageSize + 1 : 0}-
-          {Math.min(safePage * pageSize, sortedProblems.length)} of {sortedProblems.length} matching problems
-          {selectedTrack ? ` in ${CURATED_TRACKS.find((track) => track.slug === selectedTrack)?.title}` : ""}.
-        </p>
+        <div>
+          <label htmlFor="difficulty" className="label">
+            Difficulty
+          </label>
+          <select id="difficulty" name="difficulty" defaultValue={selectedDifficulty} className="select">
+            <option value="">All levels</option>
+            <option value="Easy">Easy</option>
+            <option value="Medium">Medium</option>
+            <option value="Hard">Hard</option>
+          </select>
+        </div>
 
-        {availableTopics.length > 0 && (
-          <section className="space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-sm font-medium text-zinc-200">Topic filter</p>
-              {selectedTopic ? (
-                <Link
-                  href={buildProblemsQuery({
-                    q: rawQuery || undefined,
-                    difficulty: selectedDifficulty || undefined,
-                    track: selectedTrack || undefined,
-                    status: selectedStatus !== "all" ? selectedStatus : undefined,
-                    sort: selectedSort !== (userId ? "recommended" : "leetcode-asc") ? selectedSort : undefined,
-                  })}
-                  className="text-sm text-zinc-400 transition-colors hover:text-white"
-                >
-                  Clear topic
-                </Link>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap gap-2">
+        <div>
+          <label htmlFor="status" className="label">
+            Status
+          </label>
+          <select id="status" name="status" defaultValue={selectedStatus} className="select">
+            <option value="all">All</option>
+            <option value="unsolved">Not started</option>
+            <option value="due">Due for review</option>
+            <option value="solved">Solved</option>
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="sort" className="label">
+            Sort by
+          </label>
+          <select id="sort" name="sort" defaultValue={selectedSort} className="select">
+            <option value="recommended">Recommended</option>
+            <option value="leetcode-asc">Number (low → high)</option>
+            <option value="leetcode-desc">Number (high → low)</option>
+            <option value="difficulty-asc">Easiest first</option>
+            <option value="difficulty-desc">Hardest first</option>
+            <option value="title-asc">Title (A → Z)</option>
+          </select>
+        </div>
+
+        <div className="flex gap-2">
+          <button type="submit" className="btn btn-primary flex-1 lg:flex-none">
+            Apply
+          </button>
+          {hasFilters ? (
+            <Link href="/problems" className="btn btn-ghost">
+              Clear
+            </Link>
+          ) : null}
+        </div>
+      </form>
+
+      {/* Collapsible topic filter */}
+      {availableTopics.length > 0 ? (
+        <details className="disclosure card-inset" open={Boolean(selectedTopic)}>
+          <summary className="flex items-center justify-between gap-2 text-sm font-medium text-[var(--text-2)]">
+            <span>
+              Filter by topic{selectedTopic ? `: ${selectedTopic}` : ""}
+            </span>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="disclosure-chevron h-4 w-4 fill-none stroke-current stroke-2 transition-transform"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </summary>
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            <Link
+              href={buildProblemsQuery({
+                q: rawQuery || undefined,
+                difficulty: selectedDifficulty || undefined,
+                track: selectedTrack || undefined,
+                status: selectedStatus !== "all" ? selectedStatus : undefined,
+                sort: selectedSort !== defaultSort ? selectedSort : undefined,
+              })}
+              className={`badge ${selectedTopic === "" ? "badge-accent" : "hover:border-white/25"}`}
+            >
+              All topics
+            </Link>
+            {availableTopics.slice(0, 20).map((topic) => (
               <Link
+                key={topic}
                 href={buildProblemsQuery({
                   q: rawQuery || undefined,
                   difficulty: selectedDifficulty || undefined,
                   track: selectedTrack || undefined,
                   status: selectedStatus !== "all" ? selectedStatus : undefined,
-                  sort: selectedSort !== (userId ? "recommended" : "leetcode-asc") ? selectedSort : undefined,
+                  sort: selectedSort !== defaultSort ? selectedSort : undefined,
+                  topic,
                 })}
-                className={`inline-flex items-center rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
-                  selectedTopic === ""
-                    ? "border-[#d7ff4f]/35 bg-[#d7ff4f]/10 text-[#e4ff93]"
-                    : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
-                }`}
+                className={`badge ${selectedTopic === topic ? "badge-accent" : "hover:border-white/25"}`}
               >
-                All topics
+                {topic}
               </Link>
-              {availableTopics.slice(0, 18).map((topic) => (
-                <Link
-                  key={topic}
-                  href={buildProblemsQuery({
-                    q: rawQuery || undefined,
-                    difficulty: selectedDifficulty || undefined,
-                    track: selectedTrack || undefined,
-                    status: selectedStatus !== "all" ? selectedStatus : undefined,
-                    sort: selectedSort !== (userId ? "recommended" : "leetcode-asc") ? selectedSort : undefined,
-                    topic,
-                  })}
-                  className={`inline-flex items-center rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
-                    selectedTopic === topic
-                      ? "border-[#d7ff4f]/35 bg-[#d7ff4f]/10 text-[#e4ff93]"
-                      : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
-                  }`}
-                >
-                  {topic}
-                </Link>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {userId && (
-          <section className="grid gap-4 md:grid-cols-[1.6fr_1fr_1fr]">
-            <div className="app-surface rounded-2xl bg-[linear-gradient(135deg,rgba(215,255,79,0.13),rgba(255,255,255,0.025)_52%,rgba(255,255,255,0.01))] p-5">
-              <p className="eyebrow">
-                {recommendation.title}
-              </p>
-              <div className="mt-3 flex items-start justify-between gap-4">
-                <div>
-                  {recommendation.problem ? (
-                    <>
-                      <h2 className="text-2xl font-bold text-white">
-                        {recommendation.problem.leetcodeId}. {recommendation.problem.title}
-                      </h2>
-                      <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-300">
-                        {recommendation.description}
-                      </p>
-                      <div className="mt-4 flex flex-wrap gap-2">
-                        <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                          {recommendation.problem.difficulty}
-                        </span>
-                        <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                          {recommendation.problem.topicTags.split(", ")[0]}
-                        </span>
-                        <span className="inline-flex items-center rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-zinc-300">
-                          {dueProblemIds.has(recommendation.problem.id) ? "Due now" : "Next up"}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <h2 className="text-2xl font-bold text-white">{recommendation.title}</h2>
-                      <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-300">
-                        {recommendation.description}
-                      </p>
-                    </>
-                  )}
-                </div>
-                {recommendation.problem && (
-                  <Link
-                    href={recommendation.problem.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shrink-0 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-zinc-200"
-                  >
-                    Open problem
-                  </Link>
-                )}
-              </div>
-            </div>
-
-            <div className="app-surface rounded-2xl p-5">
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-                Solved
-              </p>
-              <p className="mt-3 text-3xl font-bold text-white">{solvedCount}</p>
-              <p className="mt-2 text-sm text-zinc-400">Problems tracked in your progress history.</p>
-            </div>
-
-            <div className="app-surface rounded-2xl p-5">
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-                Due now
-              </p>
-              <p className="mt-3 text-3xl font-bold text-white">{dueCount}</p>
-              <p className="mt-2 text-sm text-zinc-400">Items that are ready for review today.</p>
-            </div>
-          </section>
-        )}
-
-        {userId && (
-          <section className="grid gap-4 md:grid-cols-2">
-            <div className="app-surface rounded-2xl p-5">
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-                Study streak
-              </p>
-              <p className="mt-3 text-3xl font-bold text-white">{studyStreak} days</p>
-              <p className="mt-2 text-sm text-zinc-400">
-                Counted from consecutive submission days in your learning history.
-              </p>
-            </div>
-
-            <div className="app-surface rounded-2xl p-5">
-              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-                Last active
-              </p>
-              <p className="mt-3 text-3xl font-bold text-white">
-                {lastActiveDate ?? "No activity yet"}
-              </p>
-              <p className="mt-2 text-sm text-zinc-400">
-                This uses the latest recorded submission date in your profile.
-              </p>
-            </div>
-          </section>
-        )}
-
-        {topTopics.length > 0 && (
-          <section className="app-surface rounded-2xl p-5">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-500">
-              Topic focus
-            </p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              {topTopics.map(([topic, count]) => (
-                <span
-                  key={topic}
-                  className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-zinc-200"
-                >
-                  {topic}
-                  <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-zinc-400">
-                    {count}
-                  </span>
-                </span>
-              ))}
-            </div>
-            <p className="mt-3 text-sm text-zinc-400">
-              These are the topics showing up most often in your current queue.
-            </p>
-          </section>
-        )}
-
-        {!userId && (
-          <div className="rounded-2xl border border-[#d7ff4f]/20 bg-[#d7ff4f]/[0.08] px-5 py-4 text-sm text-[#e4ff93]">
-            Sign in to track solved problems and schedule reviews. You can still browse the library without an account.
+            ))}
           </div>
-        )}
+        </details>
+      ) : null}
 
-        {/* Problems List */}
-        <div className="ui-card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-white/10 text-sm tracking-wider text-zinc-500 uppercase bg-white/5">
-                  <th className="px-6 py-5 font-semibold">Status</th>
-                  <th className="px-6 py-5 font-semibold">Title</th>
-                  <th className="px-6 py-5 font-semibold">Difficulty</th>
-                  <th className="px-6 py-5 font-semibold hidden md:table-cell">Topics</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/5">
-                {filteredProblems.map((problem) => (
-                  <tr 
-                    key={problem.id} 
-                    className="group transition-colors duration-200 hover:bg-white/[0.04]"
-                  >
-                    <td className="px-4 py-4 sm:px-6">
-                      <MarkSolvedModal 
-                        problemId={problem.id} 
-                        isSolved={solvedProblemIds.has(problem.id)} 
-                        isDue={dueProblemIds.has(problem.id)}
-                      />
-                    </td>
-                    <td className="px-4 py-4 sm:px-6">
+      {/* Result count */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm muted">
+        <p>
+          Showing {filteredProblems.length ? (safePage - 1) * pageSize + 1 : 0}–
+          {Math.min(safePage * pageSize, sortedProblems.length)} of {sortedProblems.length} problem
+          {sortedProblems.length === 1 ? "" : "s"}
+          {selectedTrackTitle ? ` in ${selectedTrackTitle}` : ""}
+        </p>
+        {hasFilters ? (
+          <Link href="/problems" className="font-medium text-[var(--accent)] hover:underline">
+            Clear all filters
+          </Link>
+        ) : null}
+      </div>
+
+      {/* Problem list */}
+      {filteredProblems.length > 0 ? (
+        <section className="card overflow-hidden p-0">
+          <ul className="divide-y divide-white/[0.06]">
+            {filteredProblems.map((problem) => {
+              const isSolved = solvedProblemIds.has(problem.id)
+              const isDue = dueProblemIds.has(problem.id)
+              const nextReview = nextReviewByProblemId.get(problem.id)
+              const tags = problem.topicTags
+                .split(",")
+                .map((t) => t.trim())
+                .filter(Boolean)
+
+              return (
+                <li
+                  key={problem.id}
+                  className="flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-white/[0.025] sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                >
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Link
                         href={`/problems/${problem.id}`}
-                        className="text-base font-medium text-zinc-200 transition-colors hover:text-[#d7ff4f]"
+                        className="font-semibold text-white hover:text-[var(--accent)]"
                       >
                         {problem.leetcodeId}. {problem.title}
                       </Link>
-                      <Link
-                        href={problem.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="ml-3 text-xs text-zinc-500 hover:text-[#d7ff4f]"
-                      >
-                        Open source
-                      </Link>
-                      {problem.isPremium && (
-                        <span className="ml-3 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                          Premium
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-4 sm:px-6">
-                      <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium border
-                        ${problem.difficulty === 'Easy' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 
-                          problem.difficulty === 'Medium' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' : 
-                          'bg-rose-500/10 text-rose-400 border-rose-500/20'}`}
-                      >
-                        {problem.difficulty}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 hidden md:table-cell">
-                      <div className="flex flex-wrap gap-2">
-                        {problem.topicTags.split(', ').slice(0, 3).map((tag, idx) => (
-                          <span 
-                            key={idx}
-                            className="inline-flex items-center px-2 py-1 rounded text-xs font-medium bg-white/5 text-zinc-400 border border-white/10"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                        {problem.topicTags.split(', ').length > 3 && (
-                          <span className="inline-flex items-center px-2 py-1 rounded text-xs font-medium text-zinc-500">
-                            +{problem.topicTags.split(', ').length - 3} more
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                
-                {filteredProblems.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="px-6 py-12 text-center text-zinc-500">
-                      No problems matched your search. Try clearing the filters.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                      {problem.isPremium ? <span className="badge badge-medium">Premium</span> : null}
+                    </div>
 
-          {totalPages > 1 && (
-            <nav className="flex flex-wrap items-center justify-between gap-3" aria-label="Problem pages">
-              <p className="text-sm text-zinc-500">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <DifficultyBadge difficulty={problem.difficulty} />
+                      {isDue ? (
+                        <span className="badge badge-due">Review due</span>
+                      ) : isSolved && nextReview ? (
+                        <span className="badge badge-done">Review {relativeDay(nextReview, now)}</span>
+                      ) : isSolved ? (
+                        <span className="badge badge-done">Solved</span>
+                      ) : (
+                        <span className="badge">Not started</span>
+                      )}
+                      {tags.slice(0, 3).map((tag) => (
+                        <span key={tag} className="badge hidden sm:inline-flex">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <a
+                      href={problem.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-ghost btn-sm"
+                    >
+                      LeetCode ↗
+                    </a>
+                    {userId ? (
+                      <MarkSolvedModal problemId={problem.id} isSolved={isSolved} isDue={isDue} />
+                    ) : (
+                      <Link href="/signin?callbackUrl=/problems" className="btn btn-secondary btn-sm">
+                        Sign in to log
+                      </Link>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+
+          {totalPages > 1 ? (
+            <nav
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--line)] px-4 py-3 sm:px-5"
+              aria-label="Pagination"
+            >
+              <p className="text-sm muted">
                 Page {safePage} of {totalPages}
               </p>
               <div className="flex gap-2">
@@ -828,13 +537,13 @@ export default async function ProblemsPage({
                       difficulty: selectedDifficulty || undefined,
                       track: selectedTrack || undefined,
                       status: selectedStatus !== "all" ? selectedStatus : undefined,
-                      sort: selectedSort !== (userId ? "recommended" : "leetcode-asc") ? selectedSort : undefined,
+                      sort: selectedSort !== defaultSort ? selectedSort : undefined,
                       topic: selectedTopic || undefined,
                       page: safePage - 1,
                     })}
-                    className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm text-zinc-200 hover:bg-white/10"
+                    className="btn btn-secondary btn-sm"
                   >
-                    Previous
+                    ← Previous
                   </Link>
                 ) : null}
                 {safePage < totalPages ? (
@@ -844,20 +553,31 @@ export default async function ProblemsPage({
                       difficulty: selectedDifficulty || undefined,
                       track: selectedTrack || undefined,
                       status: selectedStatus !== "all" ? selectedStatus : undefined,
-                      sort: selectedSort !== (userId ? "recommended" : "leetcode-asc") ? selectedSort : undefined,
+                      sort: selectedSort !== defaultSort ? selectedSort : undefined,
                       topic: selectedTopic || undefined,
                       page: safePage + 1,
                     })}
-                    className="accent-button rounded-lg px-4 py-2 text-sm font-bold"
+                    className="btn btn-primary btn-sm"
                   >
-                    Next
+                    Next →
                   </Link>
                 ) : null}
               </div>
             </nav>
-          )}
-        </div>
-      </div>
-    </div>
+          ) : null}
+        </section>
+      ) : (
+        <EmptyState
+          icon="🔍"
+          title="No matching problems"
+          description="Try broadening your search or clearing one of your filters."
+          action={
+            <Link href="/problems" className="btn btn-primary">
+              Clear filters
+            </Link>
+          }
+        />
+      )}
+    </main>
   )
 }
